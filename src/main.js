@@ -1,3 +1,4 @@
+import { inject } from '@vercel/analytics';
 import * as THREE from 'three';
 import { ChaseCamera } from './chase-camera.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -9,6 +10,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import './style.css';
 import './realism.css';
 import './sound.css';
+
+inject();
 
 const app = document.querySelector('#app');
 const speedEl = document.querySelector('#speed');
