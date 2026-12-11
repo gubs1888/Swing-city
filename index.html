@@ -11,7 +11,18 @@
     <div class="brand">SWING CITY <span>FPV EDITION</span></div>
     <div class="telemetry"><div id="speed">0 km/h</div><div id="status">AIR</div></div>
     <button id="soundToggle" class="soundToggle" aria-label="Mute sound" aria-pressed="false">SOUND ON</button>
+    <button id="helpToggle" class="soundToggle helpToggle" aria-label="Toggle tutorial" aria-pressed="false">HOW TO PLAY</button>
     <span id="musicStatus" role="status"></span>
+    <div id="tutorialCard" class="tutorialCard" hidden>
+      <div class="tutorialTitle">HOW TO SWING</div>
+      <ol>
+        <li><b>Sprint &amp; Jump:</b> Hold <kbd>↑</kbd> and press <kbd>SPACE</kbd> to launch off the street.</li>
+        <li><b>Web Swing:</b> Hold <kbd>Z</kbd> (left) or <kbd>X</kbd> (right) in mid-air to attach a web.</li>
+        <li><b>Build Speed:</b> Hold <kbd>↑</kbd> through the arc, release to fly, or hold <kbd>SHIFT</kbd> to dive.</li>
+        <li><b>Zip to Roof:</b> Press <kbd>C</kbd> when aiming near a rooftop edge.</li>
+      </ol>
+      <button id="closeTutorial" type="button">GOT IT (H)</button>
+    </div>
     <div class="reticle" aria-hidden="true"></div>
     <div class="speedFrame" aria-hidden="true"></div>
     <div class="touchControls" role="group" aria-label="Traversal controls">
@@ -41,6 +52,7 @@
       <p>Dive into the glass canyons with a stable chase camera that widens as your speed climbs.</p>
       <label class="graphicsSetting">Graphics <select id="graphics"><option value="quality">Quality</option><option value="performance">Performance</option></select></label>
       <label class="graphicsSetting musicSetting">Night soundtrack <input id="nightTrack" type="file" accept="audio/*" /></label>
+      <label class="graphicsSetting">Web target indicator <input id="showAnchor" type="checkbox" checked /></label>
       <button id="startBtn">ENTER THE CITY</button>
       <div class="controlsGrid">
         <b>↑</b><span>Accelerate</span><b>← →</b><span>Steer</span><b>↓</b><span>Brake</span>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Swing City — FPV Edition</title>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="hud">
+    <div class="brand">SWING CITY <span>FPV EDITION</span></div>
+    <div class="telemetry"><div id="speed">0 km/h</div><div id="status">AIR</div></div>
+    <button id="soundToggle" class="soundToggle" aria-label="Mute sound" aria-pressed="false">SOUND ON</button>
+    <span id="musicStatus" role="status"></span>
+    <div class="reticle" aria-hidden="true"></div>
+    <div class="speedFrame" aria-hidden="true"></div>
+    <div class="touchControls" role="group" aria-label="Traversal controls">
+      <div class="movePad">
+        <button data-control="ArrowUp" aria-label="Accelerate">↑</button>
+        <button data-control="ArrowLeft" aria-label="Steer left">←</button>
+        <button data-control="ArrowDown" aria-label="Brake">↓</button>
+        <button data-control="ArrowRight" aria-label="Steer right">→</button>
+      </div>
+      <div class="actionPad">
+      <button class="touchAction" data-control="KeyC">Zip</button>
+      <button class="touchAction" data-control="Space">Jump</button>
+      <button class="touchAction" data-control="ShiftLeft">Dive</button>
+      <button id="leftWeb" data-control="KeyZ" class="webControl" aria-label="Hold left web"><span>⌁</span></button>
+      <button id="rightWeb" data-control="KeyX" class="webControl" aria-label="Hold right web"><span>⌁</span></button>
+    </div>
+    </div>
+    <div class="keyGuide">
+      <span><kbd>↑</kbd> Forward</span><span><kbd>↓</kbd> Brake</span><span><kbd>←</kbd><kbd>→</kbd> Steer</span>
+      <span><kbd>Z</kbd>/<kbd>X</kbd> Webs</span><span><kbd>C</kbd> Zip</span><span><kbd>SPACE</kbd> Jump</span><span><kbd>SHIFT</kbd> Dive</span><span><kbd>M</kbd> Sound</span><span><kbd>R</kbd> Reset</span>
+    </div>
+  </div>
+  <div id="startScreen">
+    <div class="panel">
+      <div class="logo">SWING<br/>CITY</div>
+      <h2>FPV Edition</h2>
+      <p>Dive into the glass canyons with a stable chase camera that widens as your speed climbs.</p>
+      <label class="graphicsSetting">Graphics <select id="graphics"><option value="quality">Quality</option><option value="performance">Performance</option></select></label>
+      <label class="graphicsSetting musicSetting">Night soundtrack <input id="nightTrack" type="file" accept="audio/*" /></label>
+      <label class="graphicsSetting">Web target indicator <input id="showAnchor" type="checkbox" checked /></label>
+      <button id="startBtn">ENTER THE CITY</button>
+      <div class="controlsGrid">
+        <b>↑</b><span>Accelerate</span><b>← →</b><span>Steer</span><b>↓</b><span>Brake</span>
+        <b>C</b><span>Zip to roof edge</span><b>Z / X</b><span>Left / right web</span><b>Space</b><span>Jump / wall jump</span><b>Shift</b><span>Air dive</span><b>N</b><span>Day / night</span><b>M</b><span>Sound on / off</span>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/src/pose-check-temp.js"></script>
+</body>
+</html>

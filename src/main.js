@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ChaseCamera } from './chase-camera.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
@@ -69,6 +70,16 @@ const nightMusic=new Audio('/assets/audio/whats-up-danger.mp3');
 nightMusic.loop=true;
 nightMusic.volume=.42;
 const musicStatus=document.querySelector('#musicStatus');
+const tutorialCard=document.querySelector('#tutorialCard');
+const helpToggle=document.querySelector('#helpToggle');
+const closeTutorial=document.querySelector('#closeTutorial');
+function setTutorialOpen(open){
+  if(!tutorialCard)return;
+  tutorialCard.hidden=!open;
+  if(helpToggle)helpToggle.setAttribute('aria-pressed',String(open));
+}
+if(helpToggle)helpToggle.addEventListener('click',e=>{e.stopPropagation();setTutorialOpen(tutorialCard.hidden);});
+if(closeTutorial)closeTutorial.addEventListener('click',e=>{e.stopPropagation();setTutorialOpen(false);});
 document.querySelector('#nightTrack').addEventListener('change',event=>{
   const file=event.target.files[0];
   if(!file)return;
@@ -134,11 +145,16 @@ composer.addPass(crowdPass);
 composer.addPass(new OutputPass());
 
 const graphics = document.querySelector('#graphics');
+let scenePixelRatio=1;
+let timingSeconds=0,timingFrames=0;
 function applyGraphics(){
   const performanceMode = graphics.value === 'performance';
   renderer.setPixelRatio(Math.min(devicePixelRatio, performanceMode ? 1 : 1.65));
-  composer.setPixelRatio(Math.min(devicePixelRatio, performanceMode ? 0.85 : 1.1));
+  scenePixelRatio=Math.min(devicePixelRatio,performanceMode?.85:1.1);
+  composer.setPixelRatio(scenePixelRatio);
+  timingFrames=0; timingSeconds=0;
   ssaoPass.enabled = !performanceMode;
+  renderer.shadowMap.enabled = !performanceMode;
 }
 graphics.addEventListener('change', applyGraphics);
 applyGraphics();
@@ -206,8 +222,6 @@ const sunOffset=sun.position.clone();
 const world = new THREE.Group();
 scene.add(world);
 const colliders = [];
-const buildingMeshes = [];
-const swingAnchors = [];
 const doorInstances = [];
 const windowInstances = [];
 const balconyInstances = [];
@@ -228,7 +242,6 @@ const BUILDING_HEIGHT_SCALE = .34;
 const UP = new THREE.Vector3(0, 1, 0);
 const COLLIDER_GRID_SIZE=60;
 const colliderGrid=new Map();
-const swingAnchorGrid=new Map();
 
 function colliderGridKey(x,z){return `${x},${z}`;}
 function buildColliderGrid(){
@@ -256,26 +269,7 @@ function nearbyColliders(start,end,padding=3){
   return nearby;
 }
 
-function buildSwingAnchorGrid(){
-  swingAnchorGrid.clear();
-  for(const anchor of swingAnchors){
-    const key=colliderGridKey(Math.floor(anchor.x/COLLIDER_GRID_SIZE),Math.floor(anchor.z/COLLIDER_GRID_SIZE));
-    if(!swingAnchorGrid.has(key))swingAnchorGrid.set(key,[]);
-    swingAnchorGrid.get(key).push(anchor);
-  }
-}
 
-function nearbySwingAnchors(position,range){
-  const minGX=Math.floor((position.x-range)/COLLIDER_GRID_SIZE);
-  const maxGX=Math.floor((position.x+range)/COLLIDER_GRID_SIZE);
-  const minGZ=Math.floor((position.z-range)/COLLIDER_GRID_SIZE);
-  const maxGZ=Math.floor((position.z+range)/COLLIDER_GRID_SIZE);
-  const nearby=[];
-  for(let gx=minGX;gx<=maxGX;gx++)for(let gz=minGZ;gz<=maxGZ;gz++){
-    nearby.push(...(swingAnchorGrid.get(colliderGridKey(gx,gz))??[]));
-  }
-  return nearby;
-}
 
 const mats = {
   ground: new THREE.MeshStandardMaterial({ color: 0x7b7a70, roughness: 1 }),
@@ -296,45 +290,27 @@ function loadFacadeTexture(path,color=true){
   if(color)texture.colorSpace=THREE.SRGBColorSpace;
   return texture;
 }
-const facadePatterns=[
-  loadFacadeTexture('/assets/textures/limestone-facade.webp'),
-  loadFacadeTexture('/assets/textures/limestone-facade.webp'),
-  loadFacadeTexture('/assets/textures/dark-office-facade.webp'),
-];
-const facadeHeights=[
-  loadFacadeTexture('/assets/textures/limestone-facade-height.webp',false),
-  loadFacadeTexture('/assets/textures/limestone-facade-height.webp',false),
-  loadFacadeTexture('/assets/textures/dark-office-facade-height.webp',false),
-];
-const facadeRoughness=[
-  loadFacadeTexture('/assets/textures/limestone-facade-roughness.webp',false),
-  loadFacadeTexture('/assets/textures/limestone-facade-roughness.webp',false),
-  loadFacadeTexture('/assets/textures/dark-office-facade-roughness.webp',false),
-];
-
-function cloneFacadeMap(source,w,h,tone){
-  const map=source.clone();
-  map.wrapS=map.wrapT=THREE.RepeatWrapping;
-  map.repeat.set(Math.max(1,w/17),Math.max(1.5,h/44));
-  map.offset.set((tone%17)/17,((tone>>4)%13)/13);
-  map.needsUpdate=true;
-  return map;
-}
-
-function buildingMaterial(tone,glassy,w,h,style){
-  const map=cloneFacadeMap(facadePatterns[style],w,h,tone);
-  const bumpMap=cloneFacadeMap(facadeHeights[style],w,h,tone);
-  const roughnessMap=cloneFacadeMap(facadeRoughness[style],w,h,tone);
+const facadeMaterials=['limestone','dark-office'].map((name,index)=>{
+  const base='/assets/textures/'+name+'-facade';
+  const map=loadFacadeTexture(base+'.webp');
   const material=new THREE.MeshStandardMaterial({
-    color:style===2?0xffffff:new THREE.Color(tone).lerp(new THREE.Color(0xffffff),.88),
-    map,bumpMap,bumpScale:style===2?.075:.13,roughnessMap,
-    roughness:style===2?.7:1,metalness:style===2?.18:.02,
-    emissive:style===2?0x17202a:0x2c1d0d,emissiveMap:map,emissiveIntensity:0,
+    map,vertexColors:true,bumpMap:loadFacadeTexture(base+'-height.webp',false),
+    bumpScale:index?.075:.13,roughnessMap:loadFacadeTexture(base+'-roughness.webp',false),
+    roughness:index?.7:1,metalness:index?.18:.02,
+    emissive:index?0x17202a:0x2c1d0d,emissiveMap:map,emissiveIntensity:0,
   });
-  nightBuildingMaterials.push({material,intensity:style===2?.24:.15});
+  nightBuildingMaterials.push({material,intensity:index?.24:.15});
   return material;
-}
+});
 
+// UV offsets and tint belong to the facade vertices, so an entire block can
+// share a draw call without losing each tower's material variation.
+const buildingBatches=new Map();
+function batchBuilding(geometry,material,x,z){
+  const key=colliderGridKey(Math.floor(x/(CELL*3)),Math.floor(z/(CELL*3)))+','+material.id;
+  if(!buildingBatches.has(key))buildingBatches.set(key,{material,parts:[]});
+  buildingBatches.get(key).parts.push(geometry);
+}
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(1700, 1700), mats.ground);
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
@@ -352,16 +328,6 @@ function instancePart(list,x,y,z,sx,sy,sz){
 function addFacadeFeatures(cx,cz,w,d,h){
   const doorSide=seeded(cx,cz,21)>.5?1:-1;
   instancePart(doorInstances,cx,1.7,cz+doorSide*(d/2+.065),Math.min(2.2,w*.16),3.4,.13);
-  swingAnchors.push(new THREE.Vector3(cx,3.25,cz+doorSide*(d/2+.18)));
-
-  // Every repeated punched-window group is also a usable web target.
-  for(const ratio of [.3,.56,.79]){
-    const y=Math.min(h-5,Math.max(7,h*ratio));
-    for(const side of [-1,1]){
-      swingAnchors.push(new THREE.Vector3(cx,y,cz+side*(d/2+.22)));
-      swingAnchors.push(new THREE.Vector3(cx+side*(w/2+.22),y,cz));
-    }
-  }
 
   // Two usable balconies per tower, alternating between perpendicular faces.
   for(let i=0;i<2;i++){
@@ -375,44 +341,74 @@ function addFacadeFeatures(cx,cz,w,d,h){
       instancePart(balconyInstances,cx,level-.12,centerZ,width,.24,depth);
       instancePart(railingInstances,cx,level+.43,innerZ+side*(depth-.05),width,.9,.08);
       colliders.push({minX:cx-width/2,maxX:cx+width/2,minZ:Math.min(innerZ,innerZ+side*depth),maxZ:Math.max(innerZ,innerZ+side*depth),bottom:level-.24,top:level});
-      swingAnchors.push(new THREE.Vector3(cx,level+.85,innerZ+side*depth));
     }else{
       const innerX=cx+side*w/2,centerX=innerX+side*depth/2;
       instancePart(balconyInstances,centerX,level-.12,cz,depth,.24,width);
       instancePart(railingInstances,innerX+side*(depth-.05),level+.43,cz,.08,.9,width);
       colliders.push({minX:Math.min(innerX,innerX+side*depth),maxX:Math.max(innerX,innerX+side*depth),minZ:cz-width/2,maxZ:cz+width/2,bottom:level-.24,top:level});
-      swingAnchors.push(new THREE.Vector3(innerX+side*depth,level+.85,cz));
     }
   }
 }
 
+const detailSectors=new Map();
+function detailSector(x,z){
+  const size=CELL*2;
+  const gx=Math.floor(x/size),gz=Math.floor(z/size);
+  const key=colliderGridKey(gx,gz);
+  if(!detailSectors.has(key)){
+    const group=new THREE.Group();
+    world.add(group);
+    detailSectors.set(key,{group,x:(gx+.5)*size,z:(gz+.5)*size});
+  }
+  return detailSectors.get(key).group;
+}
+function updateDetailVisibility(){
+  const radius=graphics.value==='performance'?185:480;
+  for(const {group,x,z} of detailSectors.values()){
+    group.visible=Math.abs(x-state.pos.x)<radius+CELL && Math.abs(z-state.pos.z)<radius+CELL;
+  }
+}
 function addInstancedParts(items,material,castShadow=false){
   if(!items.length)return;
-  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),material,items.length);
+  const geometry=new THREE.BoxGeometry(1,1,1);
   const dummy=new THREE.Object3D();
-  items.forEach((item,index)=>{
-    dummy.position.copy(item.position);dummy.scale.copy(item.scale);dummy.updateMatrix();
-    mesh.setMatrixAt(index,dummy.matrix);
-  });
-  mesh.instanceMatrix.needsUpdate=true;
-  mesh.castShadow=castShadow;mesh.receiveShadow=true;
-  world.add(mesh);
+  // Give the renderer neighborhood-sized bounds for facade-detail culling.
+  const groups=new Map();
+  for(const item of items){
+    const key=colliderGridKey(Math.floor(item.position.x/(CELL*2)),Math.floor(item.position.z/(CELL*2)));
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(item);
+  }
+  for(const group of groups.values()){
+    const mesh=new THREE.InstancedMesh(geometry,material,group.length);
+    group.forEach((item,index)=>{
+      dummy.position.copy(item.position);dummy.scale.copy(item.scale);dummy.updateMatrix();
+      mesh.setMatrixAt(index,dummy.matrix);
+    });
+    mesh.computeBoundingSphere();
+    mesh.castShadow=castShadow;mesh.receiveShadow=true;
+    detailSector(group[0].position.x,group[0].position.z).add(mesh);
+  }
+  items.length=0;
 }
 
-function addTowerMass(cx,cz,w,d,bottom,height,material){
-  const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,height,d),material);
-  mesh.position.set(cx,bottom+height/2,cz);
-  mesh.castShadow=true;mesh.receiveShadow=true;world.add(mesh);
-  buildingMeshes.push(mesh);
-  colliders.push({minX:cx-w/2,maxX:cx+w/2,minZ:cz-d/2,maxZ:cz+d/2,bottom,top:bottom+height,mesh});
-  // One attachment row per architectural floor, on every facade. Keeping the
-  // spacing consistent with the photographic texture makes the web appear to
-  // connect directly to real window levels.
+function addTowerMass(cx,cz,w,d,bottom,height,surface){
+  const geometry=new THREE.BoxGeometry(w,height,d).translate(cx,bottom+height/2,cz);
+  if(surface.material){
+    const uv=geometry.attributes.uv;
+    const colors=[];
+    for(let i=0;i<uv.count;i++){
+      uv.setXY(i,uv.getX(i)*surface.repeatX+surface.offsetX,uv.getY(i)*surface.repeatY+surface.offsetY);
+      colors.push(surface.tint.r,surface.tint.g,surface.tint.b);
+    }
+    geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  }
+  batchBuilding(geometry,surface.material??surface,cx,cz);
+  colliders.push({minX:cx-w/2,maxX:cx+w/2,minZ:cz-d/2,maxZ:cz+d/2,bottom,top:bottom+height});
+  // Distribute lit windows by floor.
   const floorHeight=3.55;
   let floorIndex=0;
   for(let y=bottom+floorHeight*.72;y<bottom+height-.8;y+=floorHeight,floorIndex++){
-    swingAnchors.push(new THREE.Vector3(cx,y,cz+d/2+.18),new THREE.Vector3(cx,y,cz-d/2-.18));
-    swingAnchors.push(new THREE.Vector3(cx+w/2+.18,y,cz),new THREE.Vector3(cx-w/2-.18,y,cz));
     const lightRoll=seeded(cx+floorIndex*3.1,cz-floorIndex*2.7,45);
     if(lightRoll>.3&&w>4&&d>4){
       const lights=lightRoll>.72?warmWindowLightInstances:coolWindowLightInstances;
@@ -455,15 +451,18 @@ function addRooftopUnits(cx,cz,w,d,y,seed){
     const z=cz+(i?.13:-.15)*d;
     instancePart(rooftopUnitInstances,x,y+unitH/2,z,unitW,unitH,unitD);
     colliders.push({minX:x-unitW/2,maxX:x+unitW/2,minZ:z-unitD/2,maxZ:z+unitD/2,bottom:y,top:y+unitH});
-    swingAnchors.push(new THREE.Vector3(x,y+unitH+.25,z));
   }
 }
 
 function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
   const profile=seeded(cx,cz,12);
   const modern=profile<.22;
-  const style=modern?2:(seeded(cx,cz,14)>.5?0:1);
-  const mat=buildingMaterial(tone,modern,w,h,style);
+  const mat={
+    material:facadeMaterials[modern?1:0],
+    tint:modern?new THREE.Color(0xffffff):new THREE.Color(tone).lerp(new THREE.Color(0xffffff),.88),
+    repeatX:Math.max(1,w/17),repeatY:Math.max(1.5,h/44),
+    offsetX:(tone%17)/17,offsetY:((tone>>4)%13)/13,
+  };
 
   if(glassy && profile > .45 && w > 22){
     const podium = addTowerMass(cx,cz,w,d,0,h*.28,mat);
@@ -525,8 +524,7 @@ function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
 for (let gx=-HALF_CITY; gx<=HALF_CITY; gx++) {
   for (let gz=-HALF_CITY; gz<=HALF_CITY; gz++) {
     const cx = gx * CELL, cz = gz * CELL;
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(BLOCK,.42,BLOCK), mats.sidewalk);
-    slab.position.set(cx,.21,cz); slab.receiveShadow = true; world.add(slab);
+    batchBuilding(new THREE.BoxGeometry(BLOCK,.42,BLOCK).translate(cx,.21,cz),mats.sidewalk,cx,cz);
 
     const downtown = Math.max(0, 1 - Math.hypot(gx,gz)/(HALF_CITY*1.28));
     const skylineOutlier=(gx===0&&gz===0)||(gx===-3&&gz===2)||(gx===4&&gz===-2)||(gx===1&&gz===4)||(gx===-4&&gz===-3);
@@ -549,6 +547,15 @@ for (let gx=-HALF_CITY; gx<=HALF_CITY; gx++) {
   }
 }
 
+for(const {material,parts} of buildingBatches.values()){
+  const mesh=new THREE.Mesh(mergeGeometries(parts),material);
+  mesh.castShadow=material!==mats.sidewalk;
+  mesh.receiveShadow=true;
+  mesh.geometry.computeBoundingSphere();
+  world.add(mesh);
+}
+buildingBatches.clear();
+
 addInstancedParts(doorInstances,new THREE.MeshStandardMaterial({color:0x252321,emissive:0x0b0a09,roughness:.3,metalness:.5}),true);
 addInstancedParts(windowInstances,new THREE.MeshStandardMaterial({color:0x34393a,roughness:.25,metalness:.3}),false);
 addInstancedParts(balconyInstances,new THREE.MeshStandardMaterial({color:0xb9aa89,roughness:.86,metalness:.02}),true);
@@ -561,7 +568,6 @@ buildingLightMaterials.push(warmWindowMaterial,coolWindowMaterial);
 addInstancedParts(warmWindowLightInstances,warmWindowMaterial,false);
 addInstancedParts(coolWindowLightInstances,coolWindowMaterial,false);
 buildColliderGrid();
-buildSwingAnchorGrid();
 
 const roadMarkings=[];
 for (let i=-HALF_CITY-1; i<=HALF_CITY+1; i++) {
@@ -635,7 +641,10 @@ for(const x of [-.84,.84])for(const z of [-1.32,1.32]){
   tires.push(new THREE.CylinderGeometry(.32,.32,.23,12).rotateZ(Math.PI/2).translate(x,.32,z));
 }
 const wheelMesh=new THREE.InstancedMesh(mergeGeometries(tires),new THREE.MeshStandardMaterial({color:0x212124,roughness:.91}),TRAFFIC_COUNT);
-world.add(wheelMesh,trafficBodyMesh,trafficCabinMesh,trafficLightMesh,taxiSignMesh);
+for(const mesh of [wheelMesh,trafficBodyMesh,trafficCabinMesh,trafficLightMesh,taxiSignMesh]){
+  mesh.frustumCulled=false; // The compacted instances move with the visible neighborhood.
+  world.add(mesh);
+}
 const trafficPalette=[0xf2c319,0xf2c319,0xf2c319,0xd8d8d3,0x22282c,0x8a1f1d,0x243f64];
 for(let i=0;i<TRAFFIC_COUNT;i++){
   const route=i%ROUTE_COUNT;
@@ -651,9 +660,9 @@ for(let i=0;i<TRAFFIC_COUNT;i++){
     travel:-CITY_EDGE+(routeSlot+seeded(i,41,7)*.72)*(2*CITY_EDGE/routeSlots),
     speed:bus?7.5+seeded(i,5,1)*2.5:10+seeded(i,7,3)*8,
     width:bus?2.35:1.78,length:bus?9.5:4.25,height:.78,
-    bus,taxi,
+    bus,taxi,color:new THREE.Color(bus?0x2e5d86:taxi?0xf2c319:trafficPalette[i%trafficPalette.length]),
   });
-  trafficBodyMesh.setColorAt(i,new THREE.Color(bus?0x2e5d86:taxi?0xf2c319:trafficPalette[i%trafficPalette.length]));
+  trafficBodyMesh.setColorAt(i,trafficVehicles[i].color);
 }
 trafficBodyMesh.instanceColor.needsUpdate=true;
 
@@ -725,6 +734,8 @@ for(let i=0;i<PEDESTRIAN_COUNT;i++){
 const trafficDummy=new THREE.Object3D();
 function updateCityLife(dt){
   const now=performance.now()*.001;
+  let visibleVehicles=0;
+  const trafficRange=graphics.value==='performance'?150:350;
   for(let i=0;i<trafficVehicles.length;i++){
     const v=trafficVehicles[i];
     v.travel+=v.direction*v.speed*dt;
@@ -733,22 +744,28 @@ function updateCityLife(dt){
     const x=v.axis==='x'?v.travel:lane,z=v.axis==='z'?v.travel:lane;
     const yaw=v.axis==='z'?(v.direction>0?0:Math.PI):(v.direction>0?Math.PI/2:-Math.PI/2);
     v.x=x;v.z=z;
+    if(Math.abs(x-state.pos.x)>trafficRange || Math.abs(z-state.pos.z)>trafficRange)continue;
+    const slot=visibleVehicles++;
+    trafficBodyMesh.setColorAt(slot,v.color);
     trafficDummy.position.set(x,0,z);
     trafficDummy.rotation.set(0,yaw,0);
     trafficDummy.scale.set(v.width/1.78,1,v.bus?1.95:1);
     trafficDummy.updateMatrix();
-    wheelMesh.setMatrixAt(i,trafficDummy.matrix);
-    trafficDummy.position.set(x,v.height/2+.28,z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.width,v.height,v.length);trafficDummy.updateMatrix();trafficBodyMesh.setMatrixAt(i,trafficDummy.matrix);
+    wheelMesh.setMatrixAt(slot,trafficDummy.matrix);
+    trafficDummy.position.set(x,v.height/2+.28,z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.width,v.height,v.length);trafficDummy.updateMatrix();trafficBodyMesh.setMatrixAt(slot,trafficDummy.matrix);
     const cabinH=v.bus?2.05:.64;
-    trafficDummy.position.y=v.height+cabiny(cabinH);trafficDummy.scale.set(v.width*.82,cabinH,v.length*(v.bus?.82:.48));trafficDummy.updateMatrix();trafficCabinMesh.setMatrixAt(i,trafficDummy.matrix);
+    trafficDummy.position.y=v.height+cabiny(cabinH);trafficDummy.scale.set(v.width*.82,cabinH,v.length*(v.bus?.82:.48));trafficDummy.updateMatrix();trafficCabinMesh.setMatrixAt(slot,trafficDummy.matrix);
     for(let side=0;side<2;side++){
       const lateral=(side?1:-1)*v.width*.32;
       const forward=v.direction*v.length*.505;
       const lx=x+(v.axis==='z'?lateral:forward),lz=z+(v.axis==='z'?forward:-lateral);
-      trafficDummy.position.set(lx,v.bus?1.25:.62,lz);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(.22,.16,.08);trafficDummy.updateMatrix();trafficLightMesh.setMatrixAt(i*2+side,trafficDummy.matrix);
+      trafficDummy.position.set(lx,v.bus?1.25:.62,lz);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(.22,.16,.08);trafficDummy.updateMatrix();trafficLightMesh.setMatrixAt(slot*2+side,trafficDummy.matrix);
     }
-    trafficDummy.position.set(x,v.height+(v.bus?2.43:1.03),z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.taxi?.72:0,v.taxi?.22:0,v.taxi?.38:0);trafficDummy.updateMatrix();taxiSignMesh.setMatrixAt(i,trafficDummy.matrix);
+    trafficDummy.position.set(x,v.height+(v.bus?2.43:1.03),z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.taxi?.72:0,v.taxi?.22:0,v.taxi?.38:0);trafficDummy.updateMatrix();taxiSignMesh.setMatrixAt(slot,trafficDummy.matrix);
   }
+  wheelMesh.count=trafficBodyMesh.count=trafficCabinMesh.count=taxiSignMesh.count=visibleVehicles;
+  trafficLightMesh.count=visibleVehicles*2;
+  trafficBodyMesh.instanceColor.needsUpdate=true;
   wheelMesh.instanceMatrix.needsUpdate=true;
   trafficBodyMesh.instanceMatrix.needsUpdate=true;trafficCabinMesh.instanceMatrix.needsUpdate=true;trafficLightMesh.instanceMatrix.needsUpdate=true;taxiSignMesh.instanceMatrix.needsUpdate=true;
   for(const p of pedestrians){
@@ -775,22 +792,30 @@ const dayAmbientGround=new THREE.Color(0x594f42),nightAmbientGround=new THREE.Co
 const daySun=new THREE.Color(0xfff2d0),nightMoon=new THREE.Color(0xdbe6ff);
 const daySidewalk=new THREE.Color(0x8c8a80),nightSidewalk=new THREE.Color(0x3b3f47);
 
-function toggleNightMode(){}
+function toggleNightMode(){
+  nightMode=!nightMode;
+  document.body.classList.toggle('nightMode',nightMode);
+  syncNightMusic();
+}
 
+let appliedNightBlend=-1;
 function updateDayNight(dt){
   const target=nightMode?1:0;
   nightBlend=THREE.MathUtils.damp(nightBlend,target,2.25,dt);
-  skyMaterial.uniforms.nightMix.value=nightBlend;
   skyMaterial.uniforms.time.value=performance.now()*.001;
+  if(Math.abs(target-nightBlend)<.001)nightBlend=target;
+  if(nightBlend===appliedNightBlend)return;
+  appliedNightBlend=nightBlend;
+  skyMaterial.uniforms.nightMix.value=nightBlend;
   scene.background.copy(dayBackground).lerp(nightBackground,nightBlend);
   scene.fog.color.copy(dayFog).lerp(nightFog,nightBlend);
   scene.fog.density=THREE.MathUtils.lerp(.0009,.00072,nightBlend);
   ambientLight.color.copy(dayAmbientSky).lerp(nightAmbientSky,nightBlend);
   ambientLight.groundColor.copy(dayAmbientGround).lerp(nightAmbientGround,nightBlend);
-  ambientLight.intensity=THREE.MathUtils.lerp(2.55,.68,nightBlend);
+  ambientLight.intensity=THREE.MathUtils.lerp(2.55,1.08,nightBlend);
   sun.color.copy(daySun).lerp(nightMoon,nightBlend);
   sun.intensity=THREE.MathUtils.lerp(2.15,.62,nightBlend);
-  renderer.toneMappingExposure=THREE.MathUtils.lerp(1.08,.94,nightBlend);
+  renderer.toneMappingExposure=THREE.MathUtils.lerp(1.08,1.02,nightBlend);
   mats.sidewalk.color.copy(daySidewalk).lerp(nightSidewalk,nightBlend);
   mats.sidewalk.roughness=THREE.MathUtils.lerp(.92,.98,nightBlend);
   mats.road.roughness=THREE.MathUtils.lerp(.9,.28,nightBlend);
@@ -822,10 +847,10 @@ hero.add(heroRimLight);
 const heroMagentaRim=new THREE.PointLight(0xff2a85,0,12);
 heroMagentaRim.position.set(1.2,1.1,1.4);
 hero.add(heroMagentaRim);
-const navy = new THREE.MeshStandardMaterial({color:0x12273e,roughness:.55});
+const navy = new THREE.MeshStandardMaterial({color:0x234360,emissive:0x19324a,roughness:.55});
 const white = new THREE.MeshStandardMaterial({color:0xf2f5f8,roughness:.45});
-const red = new THREE.MeshStandardMaterial({color:0xc71f2b,roughness:.48,metalness:.08});
-const black = new THREE.MeshStandardMaterial({color:0x0b1014,roughness:.62});
+const red = new THREE.MeshStandardMaterial({color:0xc71f2b,emissive:0x600f1c,roughness:.48,metalness:.08});
+
 const torsoProfile=[[-1.05,.22],[-.91,.42],[-.60,.45],[-.31,.39],[.05,.49],[.44,.64],[.68,.61],[.84,.39],[.91,.22]];
 const torsoGeometry=new THREE.LatheGeometry(torsoProfile.map(([y,r])=>new THREE.Vector2(r,y)),24);
 const torso = new THREE.Mesh(torsoGeometry,navy); torso.castShadow=true; hero.add(torso);
@@ -866,6 +891,14 @@ function makeLimb(side,arm){
   end.add(tip);
   return {upper,lower,end};
 }
+// Planar two-link IK in hero-local space. Alternating holds stay on the
+// contacted facade while the torso rises between them.
+function wallLimbPose(length,height,elbowSign){
+  const reach=(HERO_RADIUS+.015)/HERO_SCALE-(elbowSign<0?.19:.38);
+  const distance=Math.min(2*length-.001,Math.hypot(reach,height));
+  const bend=elbowSign*2*Math.acos(distance/(2*length));
+  return {upper:Math.atan2(-reach,-height)-bend/2,lower:bend};
+}
 const arms=[makeLimb(-1,true),makeLimb(1,true)];
 const legs=[makeLimb(-1,false),makeLimb(1,false)];
 const backMark=new THREE.Group(); backMark.position.set(0,.25,-.61); backMark.rotation.y=Math.PI;
@@ -887,6 +920,35 @@ const HERO_RADIUS=.82*HERO_SCALE;
 const HERO_FOOT_OFFSET=2.48*HERO_SCALE;
 const HERO_HEAD_OFFSET=1.9*HERO_SCALE;
 
+// During a blended wall pose a bent knee or elbow can extend past its IK
+// target. Project each mesh's local bounds onto the contact normal and keep
+// the animated silhouette on the playable side of the surface.
+const bodyMeshes=[];
+hero.traverse(mesh=>{
+  if(mesh.isMesh){
+    mesh.geometry.computeBoundingBox();
+    bodyMeshes.push(mesh);
+  }
+});
+function separateWallPose(){
+  hero.updateWorldMatrix(true,true);
+  const normal=state.wallNormal;
+  const plane=state.pos.dot(normal)-HERO_RADIUS-.015;
+  let correction=0;
+  for(const mesh of bodyMeshes){
+    const m=mesh.matrixWorld.elements;
+    const {min,max}=mesh.geometry.boundingBox;
+    const x=m[0]*normal.x+m[2]*normal.z;
+    const y=m[4]*normal.x+m[6]*normal.z;
+    const z=m[8]*normal.x+m[10]*normal.z;
+    const closest=m[12]*normal.x+m[14]*normal.z+
+      x*(x>=0?min.x:max.x)+y*(y>=0?min.y:max.y)+z*(z>=0?min.z:max.z);
+    correction=Math.max(correction,plane+.005-closest);
+  }
+  hero.position.addScaledVector(normal,correction);
+}
+
+
 function streetSurfaceY(x,z){
   const gx=Math.round(x/CELL),gz=Math.round(z/CELL);
   const onBlock=Math.abs(gx)<=HALF_CITY && Math.abs(gz)<=HALF_CITY
@@ -898,7 +960,7 @@ const state={
   pos:new THREE.Vector3(CELL/2,88,35), vel:new THREE.Vector3(0,-2,-24),
   heading:Math.PI, grounded:false, started:false,
   rooftop:false, phase:0, zipTarget:null, launchWindow:0,
-  wallNormal:new THREE.Vector3(), wallContact:false,
+  wallNormal:new THREE.Vector3(), wallContact:false, mode:"air", landingBlend:0,
   coyote:0, jumpBuffer:0, boost:100, distance:0,
 };
 const keys=new Set();
@@ -906,6 +968,7 @@ const touchPointers = new Map();
 function held(code){
   return keys.has(code) || touchPointers.has(code);
 }
+const waitForWebRelease=new Set();
 const webs={
   left:{active:false,anchor:new THREE.Vector3(),rope:0,line:null},
   right:{active:false,anchor:new THREE.Vector3(),rope:0,line:null}
@@ -923,76 +986,58 @@ const tmp=new THREE.Vector3(), tmp2=new THREE.Vector3(), tmp3=new THREE.Vector3(
 function headingForward(out=new THREE.Vector3()){ return out.set(Math.sin(state.heading),0,Math.cos(state.heading)).normalize(); }
 function headingRight(out=new THREE.Vector3()){ const f=headingForward(tmp3); return out.set(f.z,0,-f.x).normalize(); }
 
-function attachWeb(which){
-  const web=webs[which]; if(web.active) return;
-  const f=headingForward(new THREE.Vector3());
+// Aim at the selected architecture, then attach to the first solid surface
+// along that sightline. The preview and both input paths use this same query.
+function findAnchor(which){
+  const forward=headingForward(new THREE.Vector3());
   const side=headingRight(new THREE.Vector3()).multiplyScalar(which==='left'?-1:1);
-  const velocityLead=state.vel.clone().multiplyScalar(.45);
-  const desired=state.pos.clone().addScaledVector(f,60).addScaledVector(side,20).add(velocityLead).add(new THREE.Vector3(0,38,0));
-  let best=null,bestScore=Infinity;
-
-  // Prefer authored architectural attachment points. This makes webs visibly
-  // connect to window bays, balcony rails, and entrances instead of arbitrary
-  // points floating across a facade.
-  const toAnchor=new THREE.Vector3();
-  for(const anchor of nearbySwingAnchors(state.pos,205)){
-    const distance=anchor.distanceTo(state.pos);
-    if(distance<9||distance>180||anchor.y<state.pos.y-10)continue;
-    toAnchor.copy(anchor).sub(state.pos);
-    const ahead=toAnchor.dot(f);
-    if(ahead<-12)continue;
-    const sideFit=Math.abs(toAnchor.dot(side)-22);
-    const heightGain=THREE.MathUtils.clamp(anchor.y-state.pos.y,0,60);
-    const score=anchor.distanceTo(desired)+sideFit*.12-Math.max(0,ahead)*.06-heightGain*.14-14;
-    if(score<bestScore){bestScore=score;best=anchor;}
-  }
+  const desired=state.pos.clone().addScaledVector(forward,60).addScaledVector(side,22)
+    .addScaledVector(state.vel,.35);
+  desired.y+=38;
+  let best=null,score=Infinity;
   const candidates=nearbyColliders(state.pos,state.pos,180);
+  const point=new THREE.Vector3();
   for(const b of candidates){
-    const p=new THREE.Vector3(
-      THREE.MathUtils.clamp(desired.x,b.minX,b.maxX),
-      Math.min(b.top+.5,Math.max(state.pos.y+10,b.top*.88)),
-      THREE.MathUtils.clamp(desired.z,b.minZ,b.maxZ)
-    );
-    const hd=p.distanceTo(state.pos);
-    if(hd<12||hd>170||p.y<state.pos.y-8) continue;
-    const ahead=p.clone().sub(state.pos).dot(headingForward(new THREE.Vector3()));
-    if(ahead<4) continue;
-    const score=p.distanceTo(desired)-Math.min(16,ahead*.08);
-    if(score<bestScore){bestScore=score;best=p;}
+    point.set(THREE.MathUtils.clamp(desired.x,b.minX,b.maxX),
+      THREE.MathUtils.clamp(desired.y,b.bottom,b.top),
+      THREE.MathUtils.clamp(desired.z,b.minZ,b.maxZ));
+    const distance=point.distanceTo(state.pos);
+    if(distance<5 || distance>180 || point.y<state.pos.y-7)continue;
+    const ahead=(point.x-state.pos.x)*forward.x+(point.z-state.pos.z)*forward.z;
+    if(ahead< -12)continue;
+    const rank=point.distanceToSquared(desired);
+    if(rank<score){score=rank;best=point.clone();}
   }
-  // At rooftop height the strict forward search can briefly miss every facade.
-  // Retry against the whole nearby skyline, then use a high offscreen anchor so a held key never feels dead.
-  if(!best){
-    for(const b of candidates){
-      const p=new THREE.Vector3(
-        THREE.MathUtils.clamp(desired.x,b.minX,b.maxX),
-        Math.min(b.top+.5,Math.max(12,b.top*.92)),
-        THREE.MathUtils.clamp(desired.z,b.minZ,b.maxZ)
-      );
-      const distance=p.distanceTo(state.pos);
-      const ahead=p.clone().sub(state.pos).dot(f);
-      if(distance<9||distance>180||ahead<-24) continue;
-      const score=p.distanceTo(desired)+Math.max(0,-ahead)*2;
-      if(score<bestScore){bestScore=score;best=p;}
-    }
+  if(!best)return null;
+  const ray=new THREE.Ray(state.pos,best.clone().sub(state.pos).normalize());
+  const box=new THREE.Box3();
+  let nearest=Infinity,anchor=null;
+  for(const b of nearbyColliders(state.pos,best,1)){
+    box.min.set(b.minX,b.bottom,b.minZ);
+    box.max.set(b.maxX,b.top,b.maxZ);
+    if(!ray.intersectBox(box,point))continue;
+    const distance=point.distanceTo(state.pos);
+    if(distance<nearest){nearest=distance;anchor=point.clone();}
   }
-  if(!best) best=state.pos.clone().addScaledVector(f,58).addScaledVector(side,24).add(new THREE.Vector3(0,42,0));
+  return nearest>=4 && nearest<=180 ? anchor : null;
+}
+function attachWeb(which){
+  const web=webs[which];
+  if(web.active || state.zipTarget || waitForWebRelease.has(which))return;
+  const best=findAnchor(which);
+  if(!best)return;
   web.anchor.copy(best);
-  // Start almost at the current distance so attachment catches smoothly
-  // instead of snapping twelve percent of the rope length in one frame.
-  web.rope=Math.max(11,state.pos.distanceTo(best)*.97);
+  web.rope=state.pos.distanceTo(best);
   web.age=0; web.active=true; web.line.visible=true;
   playWebShot(which);
   (which==='left'?leftWebBtn:rightWebBtn).classList.add('active');
-  state.vel.addScaledVector(headingForward(new THREE.Vector3()),3.8);
-  state.vel.y+=.8;
 }
 function detachWeb(which){
   const w=webs[which];
   (which==='left'?leftWebBtn:rightWebBtn).classList.remove('active');
   if(!w.active)return;
   playWebRelease(which);
-  w.active=false; w.line.visible=false; state.vel.multiplyScalar(1.018);
+  w.active=false; w.line.visible=false;
 }
 function updateWebLine(web,wrist,dt){
   if(!web.active)return;
@@ -1016,14 +1061,9 @@ function webPhysics(web,dt,constraintScale=1){
   const radial=tmp.copy(state.pos).sub(web.anchor); const dist=radial.length(); if(dist<.001)return; radial.divideScalar(dist);
   // Crisp pendulum constraint: cancel outward radial velocity and smoothly
   // project position onto the rope sphere so momentum flows along the arc.
-  if(dist>web.rope){
-    const excess=dist-web.rope;
-    const outward=state.vel.dot(radial);
-    if(outward>0){
-      state.vel.addScaledVector(radial,-outward*.96*constraintScale);
-    }
-    state.pos.addScaledVector(radial,-Math.min(excess,excess*.48*constraintScale));
-  }
+  const outward=state.vel.dot(radial);
+  const allowed=(web.rope-dist)/dt;
+  if(outward>allowed)state.vel.addScaledVector(radial,allowed-outward);
   // Swing assistance acts along the rope tangent, so holding Up adds a clean
   // arc instead of fighting the constraint and producing a stutter.
   if(held('ArrowUp')){
@@ -1032,29 +1072,8 @@ function webPhysics(web,dt,constraintScale=1){
     if(tangent.lengthSq()>.001){
       tangent.normalize();
       const assist=state.vel.length()<22?22:14;
-      state.vel.addScaledVector(tangent,assist*dt);
+      state.vel.addScaledVector(tangent,assist*dt*constraintScale);
     }
-  }
-}
-
-function applySwingSafetyAssist(dt){
-  if(!webs.left.active&&!webs.right.active)return;
-  const predicted=state.pos.clone().addScaledVector(state.vel,.34);
-  let earliest=null;
-  for(const building of nearbyColliders(state.pos,predicted,HERO_RADIUS+3)){
-    const bodyBottom=Math.min(state.pos.y,predicted.y)-HERO_FOOT_OFFSET;
-    const bodyTop=Math.max(state.pos.y,predicted.y)+HERO_HEAD_OFFSET;
-    if(bodyTop<=(building.bottom??0)||bodyBottom>=building.top)continue;
-    const hit=sweptWallHit(state.pos,predicted,building);
-    if(hit&&(!earliest||hit.time<earliest.time))earliest=hit;
-  }
-  if(!earliest)return;
-  const normal=new THREE.Vector3(earliest.nx,0,earliest.nz);
-  const inward=state.vel.dot(normal);
-  if(inward<0){
-    const urgency=1-earliest.time;
-    state.vel.addScaledVector(normal,-inward*(4.5+urgency*7.5)*dt);
-    state.vel.y+=THREE.MathUtils.lerp(4,11,urgency)*dt;
   }
 }
 
@@ -1095,6 +1114,19 @@ function collideBuildings(previousPos){
   let landing=null;
   for(const b of localColliders){
     if(state.pos.x>b.minX-HERO_RADIUS&&state.pos.x<b.maxX+HERO_RADIUS&&state.pos.z>b.minZ-HERO_RADIUS&&state.pos.z<b.maxZ+HERO_RADIUS){
+      if(previousPos.y+HERO_HEAD_OFFSET<=b.bottom && state.pos.y+HERO_HEAD_OFFSET>b.bottom){
+        const n=state.wallNormal;
+        const x=n.x<0?b.minX-HERO_RADIUS-.015:n.x>0?b.maxX+HERO_RADIUS+.015:state.pos.x;
+        const z=n.z<0?b.minZ-HERO_RADIUS-.015:n.z>0?b.maxZ+HERO_RADIUS+.015:state.pos.z;
+        if(state.mode==='climb' && Math.hypot(x-state.pos.x,z-state.pos.z)<.65 &&
+          ![...localColliders].some(other=>other!==b && x>other.minX-HERO_RADIUS && x<other.maxX+HERO_RADIUS &&
+            z>other.minZ-HERO_RADIUS && z<other.maxZ+HERO_RADIUS && state.pos.y-HERO_FOOT_OFFSET<other.top && state.pos.y+HERO_HEAD_OFFSET>other.bottom)){
+          state.pos.x=x;state.pos.z=z;state.wallContact=true;
+        }else{
+          state.pos.y=b.bottom-HERO_HEAD_OFFSET-.001;state.vel.y=0;
+        }
+        continue;
+      }
       const standingY=b.top+HERO_FOOT_OFFSET;
       const crossedRoof=previousPos.y>=standingY-.05&&state.pos.y<=standingY;
       const restingOnRoof=Math.abs(state.pos.y-standingY)<=.38;
@@ -1106,7 +1138,6 @@ function collideBuildings(previousPos){
     state.vel.y=0;
     state.grounded=true;
     state.rooftop=true;
-    return;
   }
 
   // Sweep the whole movement segment against expanded building bounds. This
@@ -1125,8 +1156,19 @@ function collideBuildings(previousPos){
   }
   if(firstHit){
     const dx=state.pos.x-previousPos.x,dz=state.pos.z-previousPos.z;
-    state.pos.x=previousPos.x+dx*firstHit.time+firstHit.nx*.015;
-    state.pos.z=previousPos.z+dz*firstHit.time+firstHit.nz*.015;
+    const contact=previousPos.clone().lerp(state.pos,firstHit.time);
+    if(firstHit.nx)state.pos.x=previousPos.x+dx*firstHit.time+firstHit.nx*.015;
+    if(firstHit.nz)state.pos.z=previousPos.z+dz*firstHit.time+firstHit.nz*.015;
+    contact.x+=firstHit.nx*.015;
+    contact.z+=firstHit.nz*.015;
+    // Sweep the remaining slide as well, so inside corners stop both axes.
+    for(const b of localColliders){
+      if(state.pos.y-HERO_FOOT_OFFSET>=b.top || state.pos.y+HERO_HEAD_OFFSET<=b.bottom)continue;
+      const slide=sweptWallHit(contact,state.pos,b);
+      if(!slide)continue;
+      if(slide.nx){state.pos.x=contact.x+(state.pos.x-contact.x)*slide.time+slide.nx*.015;state.vel.x=0;}
+      if(slide.nz){state.pos.z=contact.z+(state.pos.z-contact.z)*slide.time+slide.nz*.015;state.vel.z=0;}
+    }
     state.wallNormal.set(firstHit.nx,0,firstHit.nz);
     state.wallContact=true;
     const lip=firstHit.building.top+HERO_FOOT_OFFSET-state.pos.y;
@@ -1145,12 +1187,7 @@ function collideBuildings(previousPos){
     }
     const inward=state.vel.dot(state.wallNormal);
     if(inward<0){
-      const swinging=webs.left.active||webs.right.active;
-      state.vel.addScaledVector(state.wallNormal,-inward*(swinging?1.09:1));
-      if(swinging){
-        state.vel.y=Math.max(state.vel.y,1.8);
-        state.vel.addScaledVector(headingForward(new THREE.Vector3()),1.4);
-      }
+      state.vel.addScaledVector(state.wallNormal,-inward);
     }
   }
 }
@@ -1207,7 +1244,7 @@ function startZip(){
     for(const obstacle of nearby){
       box.min.set(obstacle.minX-HERO_RADIUS,obstacle.bottom-HERO_HEAD_OFFSET,obstacle.minZ-HERO_RADIUS);
       box.max.set(obstacle.maxX+HERO_RADIUS,obstacle.top+HERO_FOOT_OFFSET-.05,obstacle.maxZ+HERO_RADIUS);
-      if(ray.intersectBox(box,intersection) && intersection.distanceTo(state.pos)<distance){
+      if(ray.intersectBox(box,intersection) && intersection.distanceTo(state.pos)<state.pos.distanceTo(target)-.01){
         obstructed=true;break;
       }
     }
@@ -1232,11 +1269,14 @@ function endZip(){
   detachWeb('left');
 }
 function reset(){
+  if(held('KeyZ'))waitForWebRelease.add('left');
+  if(held('KeyX'))waitForWebRelease.add('right');
   endZip();state.launchWindow=0;state.wallContact=false;state.jumpBuffer=0;
   state.pos.set(CELL/2,88,35);state.heading=Math.PI;state.grounded=false;state.rooftop=false;state.boost=100;state.distance=0;
   detachWeb('left');detachWeb('right');
   state.vel.set(0,-2,-24);
-  state.coyote=0;
+  state.coyote=0; state.mode="air"; state.phase=0; state.landingBlend=0;
+  swingTargetMarker.visible=false; previewTimer=0;
   alignSpawnCamera();
 }
 function queueJump(){ state.jumpBuffer=.14; }
@@ -1247,7 +1287,7 @@ function doJump(){
     playJump();return;
   }
   if(state.grounded||state.coyote>0){ state.vel.y=12.5; state.grounded=false; state.coyote=0; playJump(); }
-  else if(state.wallContact){ state.vel.addScaledVector(state.wallNormal,9); state.vel.y=Math.max(state.vel.y,11); playJump(); }
+  else if(state.wallContact){ state.wallContact=false; state.mode="air"; state.vel.addScaledVector(state.wallNormal,9); state.vel.y=Math.max(state.vel.y,11); playJump(); }
   else if(webs.left.active||webs.right.active){ state.vel.y+=2.2; state.vel.addScaledVector(headingForward(tmp2),2.0); playJump(); }
 }
 
@@ -1261,7 +1301,9 @@ addEventListener('keydown',e=>{
     if(e.code==='Space')queueJump();
     if(e.code==='KeyC')startZip();
     if(e.code==='KeyR')reset();
+    if(e.code==='KeyN')toggleNightMode();
     if(e.code==='KeyM')toggleSound();
+    if(e.code==='KeyH'&&tutorialCard)setTutorialOpen(tutorialCard.hidden);
   }
   keys.add(e.code);
 });
@@ -1270,8 +1312,6 @@ addEventListener('keyup',e=>{
   releaseWeb(e.code);
 });
 
-const cameraRay=new THREE.Ray();
-const cameraObstacle=new THREE.Box3();
 const swingTargetMarker=new THREE.Group();
 swingTargetMarker.add(
   new THREE.Mesh(new THREE.RingGeometry(.65,.92,24),new THREE.MeshBasicMaterial({color:0x5ceeff,side:THREE.DoubleSide,transparent:true,opacity:.88,depthTest:false})),
@@ -1281,26 +1321,14 @@ swingTargetMarker.visible=false;
 swingTargetMarker.renderOrder=999;
 scene.add(swingTargetMarker);
 
-const cameraHit=new THREE.Vector3();
+const chaseCamera=new ChaseCamera();
 const camLookSmoothed=new THREE.Vector3();
-let camDistSmoothed=8;
+const cameraOffset=new THREE.Vector3();
+let previewTimer=0;
 function keepCameraOutsideBuildings(dt){
-  cameraRay.origin.copy(state.pos);
-  cameraRay.direction.subVectors(camera.position,state.pos);
-  const targetDist=cameraRay.direction.length();
-  if(targetDist<.001)return;
-  cameraRay.direction.divideScalar(targetDist);
-  let clampedDist=targetDist;
-  for(const b of nearbyColliders(state.pos,camera.position,.75)){
-    cameraObstacle.min.set(b.minX-.65,b.bottom-.4,b.minZ-.65);
-    cameraObstacle.max.set(b.maxX+.65,b.top+.4,b.maxZ+.65);
-    if(cameraRay.intersectBox(cameraObstacle,cameraHit)){
-      clampedDist=Math.min(clampedDist,Math.max(.85,cameraHit.distanceTo(state.pos)-.45));
-    }
-  }
-  const dampRate=clampedDist<camDistSmoothed?18:7;
-  camDistSmoothed=THREE.MathUtils.damp(camDistSmoothed,clampedDist,dampRate,dt);
-  cameraRay.at(Math.min(targetDist,camDistSmoothed),camera.position);
+  const obstacles=nearbyColliders(state.pos,state.pos,cameraOffset.length()+1);
+  chaseCamera.place(camera,state.pos,cameraOffset,obstacles,dt,
+    HERO_FOOT_OFFSET-.08,HERO_HEAD_OFFSET-.04,HERO_RADIUS-.045);
 }
 function alignSpawnCamera(){
   hero.position.copy(state.pos);
@@ -1308,12 +1336,18 @@ function alignSpawnCamera(){
   const forward=headingForward(tmp);
   camera.position.copy(state.pos).addScaledVector(forward,-8);
   camera.position.y+=2.25;
-  camera.lookAt(tmp2.copy(state.pos).addScaledVector(forward,8));
+  cameraOffset.subVectors(camera.position,state.pos);
+  chaseCamera.reset(cameraOffset);
+  camLookSmoothed.set(0,.35,0);
+  camera.fov=70; camera.updateProjectionMatrix();
+  camera.lookAt(tmp2.copy(state.pos).add(camLookSmoothed));
 }
 startBtn.addEventListener('click',()=>{
   initAudio();
+  syncNightMusic();
   alignSpawnCamera();
   state.started=true;
+  setTutorialOpen(true);
   startScreen.style.display='none';
 });
 soundToggle.addEventListener('click',e=>{e.stopPropagation();toggleSound();});
@@ -1342,8 +1376,8 @@ for(const button of document.querySelectorAll('[data-control]')){
 
 function releaseWeb(code){
   if(held(code) || (code==='KeyZ' && state.zipTarget)) return;
-  if(code === 'KeyZ') detachWeb('left');
-  if(code === 'KeyX') detachWeb('right');
+  const which=code==='KeyZ'?'left':code==='KeyX'?'right':null;
+  if(which){waitForWebRelease.delete(which);detachWeb(which);}
 }
 
 addEventListener('blur', () => {
@@ -1356,18 +1390,11 @@ addEventListener('blur', () => {
   releaseWeb('KeyX');
 });
 
+const showAnchor=document.querySelector('#showAnchor');
 const clock=new THREE.Clock();
 function update(dt){
   if(!state.started)return;
   dt=Math.min(dt,1/30);
-  // Keep the high-resolution shadow volume centered on the player as they
-  // travel across the large city, while preserving a constant sun direction.
-
-  // Quantize the moving shadow volume to its texel grid to reduce shimmer.
-  const texel=300/sun.shadow.mapSize.x;
-  sun.target.position.copy(state.pos).divideScalar(texel).round().multiplyScalar(texel);
-  sun.position.copy(sun.target.position).add(sunOffset);
-  sun.target.updateMatrixWorld();
   // Retry while held: if a tower was out of range on the first frame, the web attaches as soon as one is valid.
   if(held('KeyZ')&&!webs.left.active)attachWeb('left');
   if(held('KeyX')&&!webs.right.active)attachWeb('right');
@@ -1384,26 +1411,33 @@ function update(dt){
   state.heading+=steer*turnRate*speedTurn*dt;
 
   const f=headingForward(tmp2);
-  if(held('ArrowUp')){
-    const accel=state.grounded?38:(swinging?19:14);
-    state.vel.addScaledVector(f,accel*dt);
-  }
-  if(held('ArrowDown')){
-    // Down is primarily a brake; at low speed it becomes reverse.
-    if(horizontalSpeed>4){ state.vel.x*=Math.exp(-3.4*dt);state.vel.z*=Math.exp(-3.4*dt); }
-    else state.vel.addScaledVector(f,-15*dt);
-  }
-
-  // Dive/boost adds an arcade-like speed-building loop while airborne.
-  if(held('ShiftLeft')||held('ShiftRight')){
-    if(!state.grounded&&state.boost>0){
-      state.vel.y-=22*dt; state.vel.addScaledVector(f,13*dt); state.boost=Math.max(0,state.boost-24*dt);
+  const climbingWall=state.mode==='climb' && held('ArrowUp') && !swinging && f.dot(state.wallNormal)<-.25;
+  if(!state.zipTarget && !climbingWall){
+    if(held('ArrowUp') && !swinging){
+      const accel=state.grounded?38:14;
+      state.vel.addScaledVector(f,accel*dt);
     }
-  } else state.boost=Math.min(100,state.boost+15*dt);
+    if(held('ArrowDown')){
+      // Down is primarily a brake; at low speed it becomes reverse.
+      if(horizontalSpeed>4){ state.vel.x*=Math.exp(-3.4*dt);state.vel.z*=Math.exp(-3.4*dt); }
+      else state.vel.addScaledVector(f,-15*dt);
+    }
 
-  state.vel.y-=(swinging?20.5:21.5)*dt;
-  state.vel.multiplyScalar(Math.pow(state.grounded?.985:.9982,dt*60));
+    // Dive/boost adds an arcade-like speed-building loop while airborne.
+    if(held('ShiftLeft')||held('ShiftRight')){
+      if(!state.grounded&&state.boost>0){
+        state.vel.y-=22*dt; state.vel.addScaledVector(f,13*dt); state.boost=Math.max(0,state.boost-24*dt);
+      }
+    } else state.boost=Math.min(100,state.boost+15*dt);
 
+    state.vel.y-=21.5*dt;
+    state.vel.multiplyScalar(Math.pow(state.grounded?.985:.9982,dt*60));
+  }else if(climbingWall){
+    state.vel.copy(state.wallNormal).multiplyScalar(-2.5);
+    state.vel.y=6;
+    state.vel.x+=state.wallNormal.z*steer*3;
+    state.vel.z-=state.wallNormal.x*steer*3;
+  }
   const previousPos=state.pos.clone();
   const wasGrounded=state.grounded;
   const wasWallContact=state.wallContact;
@@ -1416,13 +1450,15 @@ function update(dt){
   if(state.zipTarget){
     const delta=tmp.copy(state.zipTarget).sub(state.pos);
     state.vel.copy(delta).clampLength(0,55*dt).divideScalar(dt);
-  }else applySwingSafetyAssist(dt);
+  }
   state.pos.addScaledVector(state.vel,dt);
   state.grounded=false;
   collideBuildings(previousPos);
   if(state.zipTarget){
     if(state.pos.distanceToSquared(state.zipTarget)<1){
-      endZip();state.launchWindow=.42;state.vel.multiplyScalar(.22);
+      if(held('KeyZ'))waitForWebRelease.add('left');
+  if(held('KeyX'))waitForWebRelease.add('right');
+  endZip();state.launchWindow=.42;state.vel.multiplyScalar(.22);
     }else if(state.wallContact||state.grounded)endZip();
   }
   const buildingContact=state.wallContact;
@@ -1434,14 +1470,11 @@ function update(dt){
   else if(!wasWallContact&&state.wallContact&&impactHorizontal>12)playWallImpact(impactHorizontal);
   if(state.jumpBuffer>0&&(state.launchWindow>0||state.grounded||state.coyote>0||state.wallContact||swinging)){doJump();state.jumpBuffer=0;}
 
-  // Wall-running: keep forward momentum and reduce gravity while steering along a facade.
-  if(buildingContact && !swinging && held('ArrowUp') && !state.grounded && state.vel.dot(state.wallNormal)<1 && headingForward(tmp3).dot(state.wallNormal)<-.45){
-    state.vel.y=Math.max(state.vel.y,5.5);
-    state.vel.addScaledVector(state.wallNormal,-2);
-  }else if(state.wallContact&&!state.grounded&&held('ArrowUp')&&horizontalSpeed>8){
-    state.vel.y=Math.max(state.vel.y,-2.2);
-    state.vel.addScaledVector(f,5*dt);
-  }
+  const climbing=buildingContact && state.wallContact && !state.grounded && !swinging &&
+    held('ArrowUp') && headingForward(tmp3).dot(state.wallNormal)<-.25;
+  state.mode=state.zipTarget?'zip':climbing?'climb':swinging?'swing':state.grounded?'ground':'air';
+  if(!wasGrounded && state.grounded)state.landingBlend=Math.min(1,impactSpeed/18);
+  else state.landingBlend=THREE.MathUtils.damp(state.landingBlend,0,9,dt);
 
   const maxH=state.grounded?24:68;
   const hvec=tmp.set(state.vel.x,0,state.vel.z); if(hvec.length()>maxH){hvec.setLength(maxH);state.vel.x=hvec.x;state.vel.z=hvec.z;}
@@ -1449,15 +1482,26 @@ function update(dt){
   state.distance+=horizontalSpeed*dt;
   if(state.pos.y<-35||Math.abs(state.pos.x)>CITY_EDGE+10||Math.abs(state.pos.z)>CITY_EDGE+10)reset();
 
+}
+
+function updatePresentation(dt){
+  const swinging=webs.left.active||webs.right.active;
+  const climbing=state.mode==='climb';
+  const horizontalSpeed=Math.hypot(state.vel.x,state.vel.z);
+  const steer=(held('ArrowLeft')?1:0)-(held('ArrowRight')?1:0);
+  // Quantize the moving shadow volume to its texel grid to reduce shimmer.
+  const texel=300/sun.shadow.mapSize.x;
+  sun.target.position.copy(state.pos).divideScalar(texel).round().multiplyScalar(texel);
+  sun.position.copy(sun.target.position).add(sunOffset);
+  sun.target.updateMatrixWorld();
   hero.position.copy(state.pos);
-  const travelYaw=horizontalSpeed>2?Math.atan2(state.vel.x,state.vel.z):state.heading;
+  const travelYaw=climbing?Math.atan2(-state.wallNormal.x,-state.wallNormal.z):horizontalSpeed>2?Math.atan2(state.vel.x,state.vel.z):state.heading;
   const yawDelta=travelYaw-hero.rotation.y;
   hero.rotation.y+=Math.atan2(Math.sin(yawDelta),Math.cos(yawDelta))*(1-Math.exp(-8*dt));
   hero.rotation.z=THREE.MathUtils.damp(hero.rotation.z,-steer*.22-state.vel.x*.004,6,dt);
-  hero.rotation.x=THREE.MathUtils.damp(hero.rotation.x,THREE.MathUtils.clamp(state.vel.y*.012,-.45,.35),5,dt);
+  hero.rotation.x=THREE.MathUtils.damp(hero.rotation.x,THREE.MathUtils.clamp((climbing?0:state.vel.y)*.012,-.45,.35),5,dt);
 
-  const climbing=buildingContact && held('ArrowUp') && !swinging && state.vel.y>0;
-  state.phase+=dt*(climbing?6:Math.min(15,horizontalSpeed*.8));
+  state.phase+=dt*(climbing?9:Math.min(15,horizontalSpeed*.8));
   for(let i=0;i<2;i++){
     const side=i===0?-1:1;
     const stride=Math.sin(state.phase)*side*(climbing?1:Math.min(1,horizontalSpeed/6));
@@ -1465,72 +1509,101 @@ function update(dt){
     const arm=arms[i],leg=legs[i];
     const gait=state.grounded||climbing;
     arm.upper.rotation.z=THREE.MathUtils.damp(arm.upper.rotation.z,side*(tether.active?2.65:.13),10,dt);
-    arm.upper.rotation.x=climbing?-2.4+stride*.55:gait?stride*.7:-.32;
-    arm.lower.rotation.x=tether.active?-.14:-.48-Math.max(0,stride)*.42;
-    leg.upper.rotation.x=gait?-stride*.72:(i===0?-.52:.22);
-    leg.lower.rotation.x=.18+Math.max(0,gait?stride:-side)*.84;
+    const fall=THREE.MathUtils.clamp(-state.vel.y/28,0,1);
+    const blend=1-Math.exp(-12*dt);
+    const hand=climbing?wallLimbPose(.68,.4+stride*.44,-1):null;
+    const foot=climbing?wallLimbPose(.78,-.92-stride*.34,1):null;
+    const armPitch=climbing?hand.upper:gait?stride*.7-state.landingBlend:.15-fall*.85;
+    arm.upper.rotation.x=THREE.MathUtils.lerp(arm.upper.rotation.x,armPitch,blend);
+    arm.lower.rotation.x=THREE.MathUtils.lerp(arm.lower.rotation.x,climbing?hand.lower:tether.active?-.14:-.48-Math.max(0,stride)*.42,blend);
+    leg.upper.rotation.x=THREE.MathUtils.lerp(leg.upper.rotation.x,(climbing?foot.upper:gait?-stride*.72:(i===0?-.52:.22))-state.landingBlend*.85,blend);
+    leg.lower.rotation.x=THREE.MathUtils.lerp(leg.lower.rotation.x,climbing?foot.lower:.18+Math.max(0,gait?stride:-side)*.84+state.landingBlend,blend);
     leg.end.rotation.x=-leg.lower.rotation.x*.38;
-    updateWebLine(tether,arm.end,dt);
+
   }
   spine.rotation.y=Math.sin(state.phase)*.09*(state.grounded?1:0);
   neck.rotation.y=-spine.rotation.y*.6;
+  if(climbing)separateWallPose();
+  updateWebLine(webs.left,arms[0].end,dt);
+  updateWebLine(webs.right,arms[1].end,dt);
   const speed=state.vel.length();
   skyMaterial.uniforms.flightSpeed.value=nightBlend*THREE.MathUtils.clamp((speed-18)/52,0,1);
   updateAudio(speed,swinging,dt);
-  const desiredFov=THREE.MathUtils.clamp(78+speed*.48,78,112);
+  const desiredFov=THREE.MathUtils.clamp(70+speed*.24,70,85);
   camera.fov=THREE.MathUtils.damp(camera.fov,desiredFov,3.8,dt);camera.updateProjectionMatrix();
 
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
   const camForward=headingForward(new THREE.Vector3());
   const speedRatio=THREE.MathUtils.clamp((speed-18)/56,0,1);
-  const camPos=state.pos.clone().addScaledVector(camForward,-(7.4+Math.min(2.6,speed*.028))).add(new THREE.Vector3(0,2.25+Math.min(.9,Math.max(0,state.vel.y)*.016),0));
-  if(speedRatio>.2){
-    const shake=.025*speedRatio;
-    camPos.x+=Math.sin(performance.now()*.021)*shake;
-    camPos.y+=Math.cos(performance.now()*.027)*shake;
-  }
-  const horizAlpha=1-Math.exp(-7.8*dt);
-  const vertAlpha=1-Math.exp(-4.6*dt);
-  camera.position.x=THREE.MathUtils.lerp(camera.position.x,camPos.x,horizAlpha);
-  camera.position.z=THREE.MathUtils.lerp(camera.position.z,camPos.z,horizAlpha);
-  camera.position.y=THREE.MathUtils.lerp(camera.position.y,camPos.y,vertAlpha);
+  const distance=climbing?5:state.grounded?5.8:swinging?8:7;
+  const desiredOffset=camForward.clone().multiplyScalar(-(distance+speedRatio));
+  desiredOffset.y=climbing?1.25:2;
+  cameraOffset.lerp(desiredOffset,1-Math.exp(-6.7*dt));
+  camera.position.copy(state.pos).add(cameraOffset);
   keepCameraOutsideBuildings(dt);
-  const look=state.pos.clone().add(new THREE.Vector3(0,.65,0)).addScaledVector(camForward,7.5+speed*.055).add(state.vel.clone().multiplyScalar(.105));
-  if(camLookSmoothed.lengthSq()===0)camLookSmoothed.copy(look);
-  camLookSmoothed.lerp(look,1-Math.exp(-10.5*dt));
-  camera.lookAt(camLookSmoothed);
+  const look=camForward.multiplyScalar(Math.min(1.6,chaseCamera.distance*.12));
+  look.y=.06;
+  camLookSmoothed.lerp(look,1-Math.exp(-8.3*dt));
+  camera.lookAt(tmp.copy(state.pos).add(camLookSmoothed));
   speedFrame.style.opacity=String(THREE.MathUtils.clamp((speed-24)/42,0,.48));
   speedFrame.style.transform=`scale(${1.12+speedRatio*.16})`;
 
-  const previewAnchor=(!state.grounded&&!swinging)?(bestAnchor(-1)||bestAnchor(1)):null;
-  if(previewAnchor){
+  previewTimer-=dt;
+  if(!showAnchor.checked){
+    swingTargetMarker.visible=false;
+  }else if(swinging){
+    const active=webs.left.active?webs.left:webs.right;
+    swingTargetMarker.position.copy(active.anchor);
     swingTargetMarker.visible=true;
-    swingTargetMarker.position.copy(previewAnchor);
+    previewTimer=0;
+  }else if(previewTimer<=0){
+    const anchor=findAnchor('left') || findAnchor('right');
+    swingTargetMarker.visible=!!anchor;
+    if(anchor)swingTargetMarker.position.copy(anchor);
+    previewTimer=.14;
+  }
+  if(swingTargetMarker.visible){
     swingTargetMarker.lookAt(camera.position);
     const pulse=1+Math.sin(performance.now()*.008)*.12;
-    swingTargetMarker.scale.setScalar(pulse);
-  }else{
-    swingTargetMarker.visible=false;
+    swingTargetMarker.scale.setScalar(pulse*THREE.MathUtils.clamp(camera.position.distanceTo(swingTargetMarker.position)*.018,.12,1.1));
   }
 
   speedEl.textContent=`${Math.round(speed*3.6)} km/h`;
-  const movementStatus=state.zipTarget?'WEB ZIP':state.launchWindow>0?'JUMP TO LAUNCH':climbing?'WALL CLIMB':swinging?'WEB ATTACHED':state.wallContact?'WALL RUN':state.rooftop?'ROOFTOP':state.grounded?'GROUND':'AIR';
+  const movementStatus=state.zipTarget?'WEB ZIP':state.launchWindow>0?'JUMP TO LAUNCH':climbing?'WALL CLIMB':swinging?'WEB ATTACHED':state.wallContact?'WALL CONTACT':state.rooftop?'ROOFTOP':state.grounded?'GROUND':'AIR';
   statusEl.textContent=`${nightMode?'NIGHT · ':''}${movementStatus}`;
 }
 const PHYSICS_DT=1/90;
 let physicsAccumulator=0;
 function animate(){
   requestAnimationFrame(animate);
-  const frameDt=Math.min(clock.getDelta(),.05);
+  const elapsed=clock.getDelta();
   if(!state.started)return;
+  const frameDt=Math.min(elapsed,.05);
+  if(graphics.value==='performance' && elapsed<1){
+    timingSeconds+=elapsed;
+    timingFrames++;
+    if(timingSeconds>=2){
+      const mean=timingSeconds/timingFrames;
+      const ceiling=Math.min(devicePixelRatio,.85);
+      const step=mean>1/42?-.1:mean<1/57?.05:0;
+      const next=THREE.MathUtils.clamp(scenePixelRatio+step,Math.min(.5,ceiling),ceiling);
+      if(Math.abs(next-scenePixelRatio)>.001){
+        scenePixelRatio=next;
+        composer.setPixelRatio(next);
+      }
+      timingSeconds=0;timingFrames=0;
+    }
+  }
   updateDayNight(frameDt);
   updateCityLife(frameDt);
+  updateDetailVisibility();
   physicsAccumulator=Math.min(physicsAccumulator+frameDt,PHYSICS_DT*6);
   while(physicsAccumulator>=PHYSICS_DT){
     update(PHYSICS_DT);
     physicsAccumulator-=PHYSICS_DT;
   }
+  updatePresentation(frameDt);
   composer.render();
 }
 animate();
