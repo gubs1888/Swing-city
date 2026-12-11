@@ -1411,7 +1411,7 @@ function update(dt){
   state.heading+=steer*turnRate*speedTurn*dt;
 
   const f=headingForward(tmp2);
-  const climbingWall=state.mode==='climb' && held('ArrowUp') && !swinging && f.dot(state.wallNormal)<-.25;
+  const climbingWall=state.mode==='climb' && held('ArrowUp') && !swinging && f.dot(state.wallNormal)<-.15;
   if(!state.zipTarget && !climbingWall){
     if(held('ArrowUp') && !swinging){
       const accel=state.grounded?38:14;
@@ -1470,8 +1470,8 @@ function update(dt){
   else if(!wasWallContact&&state.wallContact&&impactHorizontal>12)playWallImpact(impactHorizontal);
   if(state.jumpBuffer>0&&(state.launchWindow>0||state.grounded||state.coyote>0||state.wallContact||swinging)){doJump();state.jumpBuffer=0;}
 
-  const climbing=buildingContact && state.wallContact && !state.grounded && !swinging &&
-    held('ArrowUp') && headingForward(tmp3).dot(state.wallNormal)<-.25;
+  const climbing=buildingContact && state.wallContact && !swinging &&
+    held('ArrowUp') && headingForward(tmp3).dot(state.wallNormal)<-.15;
   state.mode=state.zipTarget?'zip':climbing?'climb':swinging?'swing':state.grounded?'ground':'air';
   if(!wasGrounded && state.grounded)state.landingBlend=Math.min(1,impactSpeed/18);
   else state.landingBlend=THREE.MathUtils.damp(state.landingBlend,0,9,dt);
