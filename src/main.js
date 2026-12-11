@@ -1344,7 +1344,7 @@ window.addEventListener('pointercancel',endCamDrag);
 
 const joystick=document.querySelector('#joystick');
 const joystickKnob=document.querySelector('#joystickKnob');
-let joyX=0,joyY=0,joyActive=false;
+let joyX=0,joyY=0,joyActive=false,joyBaseHeading=0;
 if(joystick&&joystickKnob){
   let joyPointerId=null;
   const maxR=42;
@@ -1371,6 +1371,7 @@ if(joystick&&joystickKnob){
   joystick.addEventListener('pointerdown',e=>{
     if(joyPointerId!==null)return;
     e.stopPropagation();joyPointerId=e.pointerId;
+    joyBaseHeading=state.heading+camYawOffset;
     joystick.setPointerCapture?.(e.pointerId);updateJoy(e);
   });
   joystick.addEventListener('pointermove',e=>{if(e.pointerId===joyPointerId)updateJoy(e);});
@@ -1588,8 +1589,9 @@ function updatePresentation(dt){
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
   if(joyActive){
-    const joyTurn=-joyX*1.6+(joyY>.25?(joyX>=0?-1:1)*joyY*1.4:0);
-    state.heading+=joyTurn*turnRate*speedTurn*dt;
+    const targetHeading=joyBaseHeading+Math.atan2(-joyX,-joyY);
+    const diff=Math.atan2(Math.sin(targetHeading-state.heading),Math.cos(targetHeading-state.heading));
+    state.heading+=diff*Math.min(1,10*dt);
   }
   camYawOffset=THREE.MathUtils.damp(camYawOffset,camYawTarget,16,dt);
   camPitchOffset=THREE.MathUtils.damp(camPitchOffset,camPitchTarget,16,dt);
