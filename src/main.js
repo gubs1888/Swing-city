@@ -1304,6 +1304,7 @@ addEventListener('keydown',e=>{
     if(e.code==='KeyN')toggleNightMode();
     if(e.code==='KeyM')toggleSound();
     if(e.code==='KeyH'&&tutorialCard)setTutorialOpen(tutorialCard.hidden);
+    if(e.code==='KeyV'){camYawOffset=0;camPitchOffset=.12;}
   }
   keys.add(e.code);
 });
@@ -1325,6 +1326,21 @@ const chaseCamera=new ChaseCamera();
 const camLookSmoothed=new THREE.Vector3();
 const cameraOffset=new THREE.Vector3();
 let previewTimer=0;
+let camYawOffset=0,camPitchOffset=.12,camDragging=false,camLastX=0,camLastY=0;
+renderer.domElement.addEventListener('pointerdown',e=>{
+  if(e.target!==renderer.domElement)return;
+  camDragging=true;camLastX=e.clientX;camLastY=e.clientY;
+});
+window.addEventListener('pointermove',e=>{
+  if(!camDragging)return;
+  const dx=e.clientX-camLastX,dy=e.clientY-camLastY;
+  camLastX=e.clientX;camLastY=e.clientY;
+  camYawOffset-=dx*.0065;
+  camPitchOffset=THREE.MathUtils.clamp(camPitchOffset+dy*.005,-.45,.85);
+});
+window.addEventListener('pointerup',()=>{camDragging=false;});
+window.addEventListener('pointercancel',()=>{camDragging=false;});
+
 function keepCameraOutsideBuildings(dt){
   const obstacles=nearbyColliders(state.pos,state.pos,cameraOffset.length()+1);
   chaseCamera.place(camera,state.pos,cameraOffset,obstacles,dt,
@@ -1534,11 +1550,12 @@ function updatePresentation(dt){
 
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
-  const camForward=headingForward(new THREE.Vector3());
+  const camForward=headingForward(new THREE.Vector3()).applyAxisAngle(UP,camYawOffset);
   const speedRatio=THREE.MathUtils.clamp((speed-18)/56,0,1);
   const distance=climbing?5:state.grounded?5.8:swinging?8:7;
-  const desiredOffset=camForward.clone().multiplyScalar(-(distance+speedRatio));
-  desiredOffset.y=climbing?1.25:2;
+  const totalDist=distance+speedRatio;
+  const desiredOffset=camForward.clone().multiplyScalar(-totalDist*Math.cos(camPitchOffset));
+  desiredOffset.y=(climbing?1.25:2)+totalDist*Math.sin(camPitchOffset);
   cameraOffset.lerp(desiredOffset,1-Math.exp(-6.7*dt));
   camera.position.copy(state.pos).add(cameraOffset);
   keepCameraOutsideBuildings(dt);
