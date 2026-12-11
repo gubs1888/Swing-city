@@ -22,15 +22,12 @@
 
 .graphicsSetting {display:flex;align-items:center;justify-content:center;gap:.75rem;margin-bottom:10px;font-size:13px}
 .graphicsSetting select {padding:4px 8px;font:inherit}
-.movePad,.touchAction,.joystick {display:none}
+.movePad,.touchAction {display:none}
 .actionPad {display:contents}
 @media (any-pointer:coarse) {
   .touchControls {inset:auto 3vw max(12px,env(safe-area-inset-bottom));align-items:end;user-select:none}
   .movePad,.actionPad {display:grid;gap:6px}
-  .movePad {grid-template-columns:auto;order:2}
-  .movePad button {display:none!important}
-  .joystick {display:block;width:120px;height:120px;border-radius:50%;background:#112536a8;border:1.5px solid #00e5ff77;box-shadow:0 4px 20px #0006,inset 0 0 18px #00e5ff22;position:relative;touch-action:none;pointer-events:auto}
-  .joystickKnob {width:52px;height:52px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#7ff7ff,#00b8d4);border:2px solid #fff;box-shadow:0 2px 12px #00e5ff66;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
+  .movePad {grid-template-columns:repeat(3,56px);order:2}
   .movePad button:first-child {grid-column:2}
   .movePad button:nth-child(2) {grid-column:1}
   .actionPad {grid-template-columns:repeat(2,62px);order:1}
