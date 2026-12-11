@@ -1304,7 +1304,7 @@ addEventListener('keydown',e=>{
     if(e.code==='KeyN')toggleNightMode();
     if(e.code==='KeyM')toggleSound();
     if(e.code==='KeyH'&&tutorialCard)setTutorialOpen(tutorialCard.hidden);
-    if(e.code==='KeyV'){camYawOffset=0;camPitchOffset=.12;}
+    if(e.code==='KeyV'){camYawTarget=0;camPitchTarget=.12;}
   }
   keys.add(e.code);
 });
@@ -1326,20 +1326,21 @@ const chaseCamera=new ChaseCamera();
 const camLookSmoothed=new THREE.Vector3();
 const cameraOffset=new THREE.Vector3();
 let previewTimer=0;
-let camYawOffset=0,camPitchOffset=.12,camDragging=false,camLastX=0,camLastY=0;
+let camYawOffset=0,camPitchOffset=.12,camYawTarget=0,camPitchTarget=.12,camPointerId=null,camLastX=0,camLastY=0;
 renderer.domElement.addEventListener('pointerdown',e=>{
-  if(e.target!==renderer.domElement)return;
-  camDragging=true;camLastX=e.clientX;camLastY=e.clientY;
+  if(e.target!==renderer.domElement||camPointerId!==null)return;
+  camPointerId=e.pointerId;camLastX=e.clientX;camLastY=e.clientY;
 });
 window.addEventListener('pointermove',e=>{
-  if(!camDragging)return;
+  if(e.pointerId!==camPointerId)return;
   const dx=e.clientX-camLastX,dy=e.clientY-camLastY;
   camLastX=e.clientX;camLastY=e.clientY;
-  camYawOffset-=dx*.0065;
-  camPitchOffset=THREE.MathUtils.clamp(camPitchOffset+dy*.005,-.45,.85);
+  camYawTarget-=dx*.0075;
+  camPitchTarget=THREE.MathUtils.clamp(camPitchTarget+dy*.0055,-.45,.85);
 });
-window.addEventListener('pointerup',()=>{camDragging=false;});
-window.addEventListener('pointercancel',()=>{camDragging=false;});
+function endCamDrag(e){if(e.pointerId===camPointerId)camPointerId=null;}
+window.addEventListener('pointerup',endCamDrag);
+window.addEventListener('pointercancel',endCamDrag);
 
 function keepCameraOutsideBuildings(dt){
   const obstacles=nearbyColliders(state.pos,state.pos,cameraOffset.length()+1);
@@ -1550,6 +1551,8 @@ function updatePresentation(dt){
 
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
+  camYawOffset=THREE.MathUtils.damp(camYawOffset,camYawTarget,16,dt);
+  camPitchOffset=THREE.MathUtils.damp(camPitchOffset,camPitchTarget,16,dt);
   const camForward=headingForward(new THREE.Vector3()).applyAxisAngle(UP,camYawOffset);
   const speedRatio=THREE.MathUtils.clamp((speed-18)/56,0,1);
   const distance=climbing?5:state.grounded?5.8:swinging?8:7;
