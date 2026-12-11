@@ -1344,6 +1344,7 @@ window.addEventListener('pointercancel',endCamDrag);
 
 const joystick=document.querySelector('#joystick');
 const joystickKnob=document.querySelector('#joystickKnob');
+let joyX=0,joyY=0,joyActive=false;
 if(joystick&&joystickKnob){
   let joyPointerId=null;
   const maxR=42;
@@ -1354,12 +1355,15 @@ if(joystick&&joystickKnob){
     const dist=Math.hypot(dx,dy);
     if(dist>maxR){dx*=maxR/dist;dy*=maxR/dist;}
     joystickKnob.style.transform=`translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px))`;
+    joyX=Math.abs(dx)<6?0:dx/maxR;
+    joyY=Math.abs(dy)<6?0:dy/maxR;
+    joyActive=true;
     keys.set('ArrowUp',dy<-12);keys.set('ArrowDown',dy>14);
     keys.set('ArrowLeft',dx<-12);keys.set('ArrowRight',dx>12);
   };
   const resetJoy=e=>{
     if(e.pointerId!==joyPointerId)return;
-    joyPointerId=null;
+    joyPointerId=null;joyX=0;joyY=0;joyActive=false;
     joystickKnob.style.transform='translate(-50%,-50%)';
     keys.set('ArrowUp',false);keys.set('ArrowDown',false);
     keys.set('ArrowLeft',false);keys.set('ArrowRight',false);
@@ -1583,6 +1587,10 @@ function updatePresentation(dt){
 
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
+  if(joyActive){
+    camYawTarget-=joyX*2.4*dt;
+    camPitchTarget=THREE.MathUtils.clamp(camPitchTarget+joyY*1.4*dt,-.45,.85);
+  }
   camYawOffset=THREE.MathUtils.damp(camYawOffset,camYawTarget,16,dt);
   camPitchOffset=THREE.MathUtils.damp(camPitchOffset,camPitchTarget,16,dt);
   const camForward=headingForward(new THREE.Vector3()).applyAxisAngle(UP,camYawOffset);
