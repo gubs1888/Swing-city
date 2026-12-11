@@ -1342,6 +1342,38 @@ function endCamDrag(e){if(e.pointerId===camPointerId)camPointerId=null;}
 window.addEventListener('pointerup',endCamDrag);
 window.addEventListener('pointercancel',endCamDrag);
 
+const joystick=document.querySelector('#joystick');
+const joystickKnob=document.querySelector('#joystickKnob');
+if(joystick&&joystickKnob){
+  let joyPointerId=null;
+  const maxR=42;
+  const updateJoy=e=>{
+    const rect=joystick.getBoundingClientRect();
+    let dx=e.clientX-(rect.left+rect.width/2);
+    let dy=e.clientY-(rect.top+rect.height/2);
+    const dist=Math.hypot(dx,dy);
+    if(dist>maxR){dx*=maxR/dist;dy*=maxR/dist;}
+    joystickKnob.style.transform=`translate(calc(-50% + ${dx}px),calc(-50% + ${dy}px))`;
+    keys.set('ArrowUp',dy<-12);keys.set('ArrowDown',dy>14);
+    keys.set('ArrowLeft',dx<-12);keys.set('ArrowRight',dx>12);
+  };
+  const resetJoy=e=>{
+    if(e.pointerId!==joyPointerId)return;
+    joyPointerId=null;
+    joystickKnob.style.transform='translate(-50%,-50%)';
+    keys.set('ArrowUp',false);keys.set('ArrowDown',false);
+    keys.set('ArrowLeft',false);keys.set('ArrowRight',false);
+  };
+  joystick.addEventListener('pointerdown',e=>{
+    if(joyPointerId!==null)return;
+    e.stopPropagation();joyPointerId=e.pointerId;
+    joystick.setPointerCapture?.(e.pointerId);updateJoy(e);
+  });
+  joystick.addEventListener('pointermove',e=>{if(e.pointerId===joyPointerId)updateJoy(e);});
+  joystick.addEventListener('pointerup',resetJoy);
+  joystick.addEventListener('pointercancel',resetJoy);
+}
+
 function keepCameraOutsideBuildings(dt){
   const obstacles=nearbyColliders(state.pos,state.pos,cameraOffset.length()+1);
   chaseCamera.place(camera,state.pos,cameraOffset,obstacles,dt,
