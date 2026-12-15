@@ -1,5 +1,20 @@
 import { inject } from '@vercel/analytics';
+import { towerTrim } from './tower-trim.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
+import { sunsetGLSL } from './atmosphere.js';
+import { roofFinish, streetMaterials, footShadow } from './surfaces.js';
+import { createSkyline } from './skyline.js';
+import { createAmbience, addAtmosphere } from './ambience.js';
+import { createFacades } from './architecture.js';
+import { addBeacon, launchPoint } from './beacon.js';
+import { createCityDetails } from './city-details.js';
+import { AirMotion, aimArm } from './hero-motion.js';
+import { swingStep, anchorCost } from './traversal.js';
+import { addWaterfront, BRIDGES, SOUTH_BANK, NORTH_BANK, DISTRICT_END, onRiver, bridgeHeight } from './waterfront.js';
 import * as THREE from 'three';
+import { createLens, flightView } from './cinema.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ChaseCamera } from './chase-camera.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -26,6 +41,7 @@ const soundToggle = document.querySelector('#soundToggle');
 // Procedural Web Audio keeps traversal responsive without external assets.
 let audioContext=null,masterGain=null,windGain=null,windFilter=null;
 let soundMuted=false,lastImpactSound=0;
+let ambience,nearestVehicle=null,vehicleRange=Infinity;
 function initAudio(){
   if(audioContext){if(audioContext.state==='suspended')audioContext.resume();return;}
   audioContext=new (window.AudioContext||window.webkitAudioContext)();
@@ -35,6 +51,7 @@ function initAudio(){
   const data=buffer.getChannelData(0);
   let smooth=0;
   for(let i=0;i<frames;i++){smooth=smooth*.88+(Math.random()*2-1)*.12;data[i]=smooth;}
+  ambience=createAmbience(audioContext,masterGain,buffer);
   const wind=audioContext.createBufferSource();wind.buffer=buffer;wind.loop=true;
   windFilter=audioContext.createBiquadFilter();windFilter.type='bandpass';windFilter.frequency.value=700;windFilter.Q.value=.65;
   windGain=audioContext.createGain();windGain.gain.value=0;
@@ -112,6 +129,7 @@ function toggleSound(){
 }
 function updateAudio(speed,swinging,dt){
   if(!audioContext||!windGain)return;
+  ambience(state.pos,camera,nearestVehicle,vehicleRange);
   const target=soundMuted?0:THREE.MathUtils.clamp((speed-4)/62,0,.38)*(swinging?1.18:1);
   windGain.gain.setTargetAtTime(target,audioContext.currentTime,Math.max(.035,dt*3));
   windFilter.frequency.setTargetAtTime(380+Math.min(speed,80)*20,audioContext.currentTime,.08);
@@ -119,7 +137,7 @@ function updateAudio(speed,swinging,dt){
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x70b9e3);
-scene.fog = new THREE.FogExp2(0xbcd8df, 0.0009);
+scene.fog = new THREE.FogExp2(0x977a9f, 0.0009);
 const crowdScene=new THREE.Scene();
 crowdScene.fog=scene.fog;
 
@@ -128,10 +146,15 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
+// A second normals-only pass (Ultra) can reuse the scene shadow map.
+renderer.shadowMap.autoUpdate=false;
+scene.onBeforeRender=(renderer,scene,activeCamera)=>{
+  if(!scene.overrideMaterial&&activeCamera===camera)renderer.shadowMap.needsUpdate=true;
+};
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = .86;
 app.appendChild(renderer.domElement);
 
 const composer=new EffectComposer(renderer);
@@ -145,18 +168,29 @@ composer.addPass(ssaoPass);
 const crowdPass=new RenderPass(crowdScene,camera);
 crowdPass.clear=false;
 composer.addPass(crowdPass);
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.28,.51,.72);
+const lens=createLens();
+composer.addPass(bloom);
+composer.addPass(lens);
 composer.addPass(new OutputPass());
+const antialias=new ShaderPass(FXAAShader);
+antialias.setSize=(w,h)=>antialias.uniforms.resolution.value.set(1/w,1/h);
+composer.addPass(antialias);
 
 const graphics = document.querySelector('#graphics');
 let scenePixelRatio=1;
 let timingSeconds=0,timingFrames=0;
 function applyGraphics(){
-  const performanceMode = graphics.value === 'performance';
-  renderer.setPixelRatio(Math.min(devicePixelRatio, performanceMode ? 1 : 1.65));
-  scenePixelRatio=Math.min(devicePixelRatio,performanceMode?.85:1.1);
+  const performanceMode = ['performance','low'].includes(graphics.value);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, performanceMode ? 1 : 1.1));
+  scenePixelRatio=Math.min(devicePixelRatio,graphics.value==='low'?.65:performanceMode?.85:1.1);
   composer.setPixelRatio(scenePixelRatio);
+  if(graphics.value==='ultra')ssaoPass.setSize(Math.round(innerWidth*.65),Math.round(innerHeight*.65));
   timingFrames=0; timingSeconds=0;
-  ssaoPass.enabled = !performanceMode;
+  ssaoPass.enabled = graphics.value==='ultra';
+  bloom.enabled = !performanceMode;
+  antialias.enabled = !performanceMode;
+  lens.enabled = graphics.value!=='low';
   renderer.shadowMap.enabled = !performanceMode;
 }
 graphics.addEventListener('change', applyGraphics);
@@ -172,6 +206,7 @@ const skyMaterial=new THREE.ShaderMaterial({
       uniform float nightMix;
       uniform float time;
       uniform float flightSpeed;
+      ${sunsetGLSL}
       float cloud(vec3 p){
         return sin(p.x*7.4+sin(p.z*5.1))*sin(p.z*8.2-p.x*2.7)*.5+.5;
       }
@@ -185,10 +220,9 @@ const skyMaterial=new THREE.ShaderMaterial({
       void main(){
         vec3 d=normalize(vP);
         float horizon=smoothstep(-.12,.55,d.y);
-        vec3 low=vec3(.63,.80,.89), high=vec3(.24,.62,.86);
+        vec3 dayCol=sunset(d,time);
         float c=smoothstep(.34,.76,cloud(d*2.8)+cloud(d.zxy*5.3)*.28);
-        vec3 dayCol=mix(low,high,horizon);
-        dayCol=mix(dayCol,vec3(.98,.98,.95),c*.72*smoothstep(-.05,.75,d.y));
+        if(nightMix==0.){gl_FragColor=vec4(dayCol,1.);return;}
         vec3 nightCol=mix(vec3(.035,.135,.275),vec3(.003,.012,.052),horizon);
         nightCol+=vec3(.025,.075,.15)*pow(1.0-horizon,3.0);
         float starMask=smoothstep(-.04,.18,d.y)*(1.0-c*.18);
@@ -202,15 +236,18 @@ const skyMaterial=new THREE.ShaderMaterial({
       }`,
   });
 const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(1350,32,18),
+  new THREE.SphereGeometry(2200,32,18),
   skyMaterial
 );
+// Draw the expensive sky only where opaque geometry left depth empty.
+sky.renderOrder=100;
 scene.add(sky);
+const atmosphere=addAtmosphere(scene,seeded);
 
-const ambientLight=new THREE.HemisphereLight(0xf5fbff, 0x594f42, 2.55);
+const ambientLight=new THREE.HemisphereLight(0xc2c6ff, 0x7c739b, 2.55);
 scene.add(ambientLight);
-const sun = new THREE.DirectionalLight(0xfff2d0, 2.15);
-sun.position.set(-150, 240, 110);
+const sun = new THREE.DirectionalLight(0xffb079, 2.15);
+sun.position.set(191, 95, -125);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -150; sun.shadow.camera.right = 150;
@@ -226,22 +263,15 @@ const world = new THREE.Group();
 scene.add(world);
 const colliders = [];
 const doorInstances = [];
-const windowInstances = [];
 const balconyInstances = [];
 const railingInstances = [];
 const corniceInstances = [];
-const rooftopUnitInstances = [];
-const warmWindowLightInstances=[];
-const coolWindowLightInstances=[];
-const buildingLightMaterials=[];
-const nightBuildingMaterials=[];
-
 const ROAD = 15;
 const BLOCK = 45;
 const CELL = ROAD + BLOCK;
 const HALF_CITY = 13;
 const CITY_EDGE = (HALF_CITY + .5) * CELL;
-const BUILDING_HEIGHT_SCALE = .34;
+const BUILDING_HEIGHT_SCALE = .46;
 const UP = new THREE.Vector3(0, 1, 0);
 const COLLIDER_GRID_SIZE=60;
 const colliderGrid=new Map();
@@ -275,49 +305,37 @@ function nearbyColliders(start,end,padding=3){
 
 
 const mats = {
-  ground: new THREE.MeshStandardMaterial({ color: 0x7b7a70, roughness: 1 }),
-  road: new THREE.MeshStandardMaterial({ color: 0x282b2c, roughness: .9 }),
-  sidewalk: new THREE.MeshStandardMaterial({ color: 0x7a7e84, roughness: .96 }),
-  stripe: new THREE.MeshBasicMaterial({ color: 0xd7d2ae }),
-  roof: new THREE.MeshStandardMaterial({ color: 0x777262, roughness: .82 }),
-  glass: new THREE.MeshStandardMaterial({ color: 0x59646a, emissive: 0x11181b, roughness: .28, metalness: .24 }),
-  darkGlass: new THREE.MeshStandardMaterial({ color: 0x252a2b, emissive: 0x090c0d, roughness: .25, metalness: .3 }),
-  copper: new THREE.MeshStandardMaterial({ color: 0x57a77f, roughness: .54, metalness: .48 }),
+  ...streetMaterials(seeded,skyMaterial.uniforms.nightMix),
+  roof:roofFinish(seeded),
+  copper:new THREE.MeshStandardMaterial({color:0x637485,roughness:.56,metalness:.22}),
 };
 
 const textureLoader=new THREE.TextureLoader();
-function loadFacadeTexture(path,color=true){
-  const texture=textureLoader.load(path);
-  texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
-  texture.anisotropy=Math.min(16,renderer.capabilities.getMaxAnisotropy());
-  if(color)texture.colorSpace=THREE.SRGBColorSpace;
-  return texture;
-}
-const facadeMaterials=['limestone','dark-office'].map((name,index)=>{
-  const base='/assets/textures/'+name+'-facade';
-  const map=loadFacadeTexture(base+'.webp');
-  const material=new THREE.MeshStandardMaterial({
-    map,vertexColors:true,bumpMap:loadFacadeTexture(base+'-height.webp',false),
-    bumpScale:index?.075:.13,roughnessMap:loadFacadeTexture(base+'-roughness.webp',false),
-    roughness:index?.7:1,metalness:index?.18:.02,
-    emissive:index?0x17202a:0x2c1d0d,emissiveMap:map,emissiveIntensity:0,
-  });
-  nightBuildingMaterials.push({material,intensity:index?.24:.15});
-  return material;
-});
+const facades=createFacades(seeded,skyMaterial.uniforms.nightMix);
 
 // UV offsets and tint belong to the facade vertices, so an entire block can
 // share a draw call without losing each tower's material variation.
 const buildingBatches=new Map();
+const skyline=createSkyline(world,CELL*3,facades.distant);
 function batchBuilding(geometry,material,x,z){
   const key=colliderGridKey(Math.floor(x/(CELL*3)),Math.floor(z/(CELL*3)))+','+material.id;
-  if(!buildingBatches.has(key))buildingBatches.set(key,{material,parts:[]});
+  if(!buildingBatches.has(key))buildingBatches.set(key,{material,parts:[],block:skyline.block(x,z)});
   buildingBatches.get(key).parts.push(geometry);
 }
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(1700, 1700), mats.ground);
+// One continuous surface avoids competing depth values at intersections.
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1700,1700),mats.road);
+ground.position.y=.014;
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 world.add(ground);
+addWaterfront(world,skyMaterial.uniforms,seeded,colliders,skyline);
+const northRoad=new THREE.Mesh(new THREE.PlaneGeometry(1700,NORTH_BANK-DISTRICT_END),mats.road);
+northRoad.rotation.x=-Math.PI/2;
+northRoad.position.set(0,.014,(NORTH_BANK+DISTRICT_END)/2);
+northRoad.receiveShadow=true;
+world.add(northRoad);
+ground.scale.y=(850-SOUTH_BANK)/1700;
+ground.position.z=(850+SOUTH_BANK)/2;
 
 function seeded(x, z, salt = 0) {
   const s = Math.sin(x * 127.1 + z * 311.7 + salt * 74.7) * 43758.5453123;
@@ -331,6 +349,13 @@ function instancePart(list,x,y,z,sx,sy,sz){
 function addFacadeFeatures(cx,cz,w,d,h){
   const doorSide=seeded(cx,cz,21)>.5?1:-1;
   instancePart(doorInstances,cx,1.7,cz+doorSide*(d/2+.065),Math.min(2.2,w*.16),3.4,.13);
+
+  // A covered shopfront on the street side of the block.
+  const outward=cx>=Math.round(cx/CELL)*CELL?1:-1;
+  const face=cx+outward*w/2;
+  details.shop(face,.42,cz,outward,seeded(cx,cz,69));
+  colliders.push({minX:Math.min(face,face+outward*1.12),maxX:Math.max(face,face+outward*1.12),
+    minZ:cz-4.2,maxZ:cz+4.2,bottom:3.44,top:3.64});
 
   // Two usable balconies per tower, alternating between perpendicular faces.
   for(let i=0;i<2;i++){
@@ -354,6 +379,13 @@ function addFacadeFeatures(cx,cz,w,d,h){
 }
 
 const detailSectors=new Map();
+const cityMeshes=[];
+const ranges={
+  low:{detail:105,facade:130,traffic:105},
+  performance:{detail:170,facade:225,traffic:145},
+  quality:{detail:295,facade:350,traffic:225},
+  ultra:{detail:395,facade:525,traffic:290}
+};
 function detailSector(x,z){
   const size=CELL*2;
   const gx=Math.floor(x/size),gz=Math.floor(z/size);
@@ -366,9 +398,14 @@ function detailSector(x,z){
   return detailSectors.get(key).group;
 }
 function updateDetailVisibility(){
-  const radius=graphics.value==='performance'?185:480;
+  const {detail:radius,facade}=ranges[graphics.value];
+  skyline.update(state.pos,facade+205);
+  for(const {mesh,center,material} of cityMeshes){
+    const range=(center.x-state.pos.x)**2+(center.z-state.pos.z)**2;
+    mesh.castShadow=range<420**2 && material!==mats.sidewalk;
+  }
   for(const {group,x,z} of detailSectors.values()){
-    group.visible=Math.abs(x-state.pos.x)<radius+CELL && Math.abs(z-state.pos.z)<radius+CELL;
+    group.visible=(x-state.pos.x)**2+(z-state.pos.z)**2<(radius+CELL*1.42)**2;
   }
 }
 function addInstancedParts(items,material,castShadow=false){
@@ -385,7 +422,9 @@ function addInstancedParts(items,material,castShadow=false){
   for(const group of groups.values()){
     const mesh=new THREE.InstancedMesh(geometry,material,group.length);
     group.forEach((item,index)=>{
-      dummy.position.copy(item.position);dummy.scale.copy(item.scale);dummy.updateMatrix();
+      dummy.position.copy(item.position);
+      dummy.scale.copy(item.scale);
+      dummy.updateMatrix();
       mesh.setMatrixAt(index,dummy.matrix);
     });
     mesh.computeBoundingSphere();
@@ -396,47 +435,41 @@ function addInstancedParts(items,material,castShadow=false){
 }
 
 function addTowerMass(cx,cz,w,d,bottom,height,surface){
+  const tint=surface.tint??surface.color;
+  skyline.mass(cx,cz,w,d,bottom,height,tint);
   const geometry=new THREE.BoxGeometry(w,height,d).translate(cx,bottom+height/2,cz);
   if(surface.material){
+    trim.dress(cx,cz,w,d,bottom,height,surface.style);
+    // Keep the reflective window texture off horizontal roof surfaces.
+    const top=geometry.groups[2]; // BoxGeometry +Y face
+    const indices=Array.from(geometry.index.array);
+    indices.splice(top.start,top.count);
+    geometry.setIndex(indices);
+    geometry.clearGroups();
+    const roof=new THREE.PlaneGeometry(w,d).rotateX(-Math.PI/2).translate(cx,bottom+height,cz);
+    batchBuilding(roof,mats.roof,cx,cz);
     const uv=geometry.attributes.uv;
     const colors=[];
     for(let i=0;i<uv.count;i++){
-      uv.setXY(i,uv.getX(i)*surface.repeatX+surface.offsetX,uv.getY(i)*surface.repeatY+surface.offsetY);
+      const width=Math.abs(geometry.attributes.normal.getX(i))>.5?d:w;
+      const bays=Math.max(1,Math.round(width/surface.bay));
+      const floors=Math.max(1,Math.round(height/3.56));
+      uv.setXY(i,(uv.getX(i)*bays+surface.offsetX)/surface.cols,(uv.getY(i)*floors+surface.offsetY)/surface.rows);
       colors.push(surface.tint.r,surface.tint.g,surface.tint.b);
     }
     geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
   }
   batchBuilding(geometry,surface.material??surface,cx,cz);
   colliders.push({minX:cx-w/2,maxX:cx+w/2,minZ:cz-d/2,maxZ:cz+d/2,bottom,top:bottom+height});
-  // Distribute lit windows by floor.
-  const floorHeight=3.55;
-  let floorIndex=0;
-  for(let y=bottom+floorHeight*.72;y<bottom+height-.8;y+=floorHeight,floorIndex++){
-    const lightRoll=seeded(cx+floorIndex*3.1,cz-floorIndex*2.7,45);
-    if(lightRoll>.3&&w>4&&d>4){
-      const lights=lightRoll>.72?warmWindowLightInstances:coolWindowLightInstances;
-      const zSide=seeded(cx,cz+floorIndex,46)>.5?1:-1;
-      const xSide=seeded(cx-floorIndex,cz,47)>.5?1:-1;
-      const xOffset=(seeded(cx,cz,floorIndex+51)-.5)*Math.max(0,w-3.2)*.7;
-      const zOffset=(seeded(cx,cz,floorIndex+71)-.5)*Math.max(0,d-3.2)*.7;
-      for(const pane of [-1,1]){
-        instancePart(lights,cx+xOffset+pane*.58,y,cz+zSide*(d/2+.035),.82,1.28,.07);
-        instancePart(lights,cx+xSide*(w/2+.035),y,cz+zOffset+pane*.58,.07,1.28,.82);
-      }
-      if(w>9&&d>9){
-        for(const pane of [-1,1]){
-          instancePart(lights,cx+xOffset+pane*.58,y,cz-zSide*(d/2+.035),.82,1.28,.07);
-          instancePart(lights,cx-xSide*(w/2+.035),y,cz+zOffset+pane*.58,.07,1.28,.82);
-        }
-      }
-    }
-  }
   return bottom+height;
 }
 
 function addCornice(cx,cz,w,d,y){
   const overhang=.42,height=.3;
-  instancePart(corniceInstances,cx,y+height/2,cz,w+overhang*2,height,d+overhang*2);
+  for(const side of [-1,1]){
+    instancePart(corniceInstances,cx,y+height/2,cz+side*(d/2+.05),w+.84,height,.74);
+    instancePart(corniceInstances,cx+side*(w/2+.05),y+height/2,cz,.74,height,d);
+  }
   colliders.push({
     minX:cx-w/2-overhang,maxX:cx+w/2+overhang,
     minZ:cz-d/2-overhang,maxZ:cz+d/2+overhang,
@@ -445,28 +478,42 @@ function addCornice(cx,cz,w,d,y){
 }
 
 function addRooftopUnits(cx,cz,w,d,y,seed){
-  const count=w>12&&d>12?2:1;
+  const count=w>12&&d>12?1+Math.floor(seeded(cx,cz,9)*2):1;
   for(let i=0;i<count;i++){
     const unitW=Math.min(3.8,w*(i? .18:.24));
     const unitD=Math.min(3.3,d*(i? .22:.17));
     const unitH=1.5+seeded(seed,i,34)*1.8;
-    const x=cx+(i?-.16:.17)*w;
-    const z=cz+(i?.13:-.15)*d;
-    instancePart(rooftopUnitInstances,x,y+unitH/2,z,unitW,unitH,unitD);
+    const x=cx+(i?-.16:.14+seeded(cx,cz,59)*.1)*w;
+    const z=cz+(i?.13:-.1-seeded(cx,cz,68)*.14)*d;
+    details.hvac(x,y+unitH/2,z,unitW,unitH,unitD);
     colliders.push({minX:x-unitW/2,maxX:x+unitW/2,minZ:z-unitD/2,maxZ:z+unitD/2,bottom:y,top:y+unitH});
   }
 }
 
+const details=createCityDetails(detailSector);
+const trim=towerTrim(detailSector,seeded);
+const launchHeight=208;
 function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
   const profile=seeded(cx,cz,12);
-  const modern=profile<.22;
+  const modern=profile<.33 || (glassy&&w>22);
+  const brick=!modern && (w<22 || profile<.56);
+  const style=modern?1:brick?2:profile>.78?3:0;
   const mat={
-    material:facadeMaterials[modern?1:0],
-    tint:modern?new THREE.Color(0xffffff):new THREE.Color(tone).lerp(new THREE.Color(0xffffff),.88),
-    repeatX:Math.max(1,w/17),repeatY:Math.max(1.5,h/44),
-    offsetX:(tone%17)/17,offsetY:((tone>>4)%13)/13,
+    ...facades.walls[style],style,
+    tint:new THREE.Color(tone).lerp(new THREE.Color(0xfff3ef),modern?.7:.56),
+    bay:modern?1.97:brick?2.58:2.37,
+    offsetX:Math.floor(seeded(cx,cz,78)*10),offsetY:Math.floor(seeded(cx,cz,47)*8)
   };
 
+  if(cx===0 && cz===0){
+    const lower=addTowerMass(cx,cz,w,d,0,launchHeight-74,mat);
+    addCornice(cx,cz,w,d,lower);
+    const upper=addTowerMass(10,-11,20,20,lower,28,mat);
+    addCornice(10,-11,20,20,upper);
+    const base=addTowerMass(14,-17,9,9,upper,17,mat);
+    addBeacon(world,colliders,launchHeight+.4,base);
+    return;
+  }
   if(glassy && profile > .45 && w > 22){
     const podium = addTowerMass(cx,cz,w,d,0,h*.28,mat);
     addFacadeFeatures(cx,cz,w,d,podium);
@@ -478,13 +525,34 @@ function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
     return;
   }
   if(modern){
-    // The reference mixes a few severe dark office slabs among the older
-    // limestone towers.
     addTowerMass(cx,cz,w,d,0,h,mat);
     addFacadeFeatures(cx,cz,w,d,h);
     const roofW=w*.3,roofD=d*.28,roofH=2.2;
     const top=addTowerMass(cx,cz,roofW,roofD,h,roofH,mats.roof);
+    if(h>60 && w>24)trim.mast(cx+w*.28,h,cz-d*.29,5+profile*12);
     addRooftopUnits(cx,cz,roofW,roofD,top,cx+cz);
+    return;
+  }
+
+  if(brick){
+    addTowerMass(cx,cz,w,d,0,h,mat);
+    addCornice(cx,cz,w,d,h);
+    addFacadeFeatures(cx,cz,w,d,h);
+    const side=seeded(cx,cz,30)>.5?1:-1;
+    const x=cx+w*.26,z=cz+side*d/2;
+    if(profile>.48){
+      for(let y=4.8;y<Math.min(h-3.6,22);y+=3.55){
+        details.stairs(x,y,z,side);
+        colliders.push({minX:x-2.2,maxX:x+2.2,minZ:Math.min(z,z+side*1.08),
+          maxZ:Math.max(z,z+side*1.08),bottom:y-.065,top:y+.065});
+      }
+    }
+    addRooftopUnits(cx,cz,w,d,h+.3,cx+cz);
+    if(seeded(cx,cz,78)>.54){
+      const tx=cx-w*.28,tz=cz+d*.28;
+      details.tank(tx,h+.3,tz);
+      colliders.push({minX:tx-1.73,maxX:tx+1.73,minZ:tz-1.73,maxZ:tz+1.73,bottom:h+.3,top:h+6.3});
+    }
     return;
   }
 
@@ -492,7 +560,7 @@ function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
   // sequence of narrower setbacks and an articulated crown.
   const landmark=profile>.88&&h>85;
   const baseH=h*(landmark?.58:.64);
-  const middleH=h*(landmark?.2:.2);
+  const middleH=h*.2;
   const upperH=h*(landmark?.15:.12);
   let top=addTowerMass(cx,cz,w,d,0,baseH,mat);
   addFacadeFeatures(cx,cz,w,d,baseH);
@@ -503,14 +571,15 @@ function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
   addCornice(cx,cz,w*.62,d*.62,top);
 
   if(landmark){
-    // Stepped oxidized-copper roof recreates the green Art Deco spires that
-    // dominate the right side of the supplied reference.
-    const roofHeight=Math.max(8,h*.12);
+    // Taper the crown in five stages, each with its own illuminated cornice.
+    const roofHeight=Math.max(9,h*.17);
     for(let step=0;step<5;step++){
       const stepH=roofHeight/5;
+      trim.crown(cx,top,cz,w*(.5-step*.075),d*(.5-step*.075),stepH);
       const scale=.5-step*.075;
       top=addTowerMass(cx,cz,w*scale,d*scale,top,stepH,mats.copper);
     }
+    trim.mast(cx,top,cz,12);
     const finialH=Math.max(4,h*.035);
     top=addTowerMass(cx,cz,.55,.55,top,finialH,mats.copper);
   }else{
@@ -525,16 +594,31 @@ function addBuilding(cx, cz, w, d, h, tone, glassy = false) {
 }
 
 for (let gx=-HALF_CITY; gx<=HALF_CITY; gx++) {
-  for (let gz=-HALF_CITY; gz<=HALF_CITY; gz++) {
+  for (let gz=-24; gz<=HALF_CITY; gz++) {
+    if(gz>-21 && gz< -HALF_CITY)continue;
     const cx = gx * CELL, cz = gz * CELL;
     batchBuilding(new THREE.BoxGeometry(BLOCK,.42,BLOCK).translate(cx,.21,cz),mats.sidewalk,cx,cz);
 
+    // Keep trunks between the pedestrian paths and the curb.
+    for(const side of [-1,1]){
+      for(const offset of [-12,12]){
+        const seed=seeded(gx+offset,gz,side+90);
+        if(seed>.2)details.tree(cx+side*22,cz+offset,seed);
+        if(seed<.48)details.tree(cx+offset,cz+side*22,1-seed);
+      }
+    }
+    if(gz<=-21){
+      const height=24+54*seeded(gx,gz,115)+110*seeded(gx,gz,118)**4;
+      addBuilding(cx,cz,38,38,height,0xb29887,seeded(gx,gz,143)>.7);
+      continue;
+    }
     const downtown = Math.max(0, 1 - Math.hypot(gx,gz)/(HALF_CITY*1.28));
     const skylineOutlier=(gx===0&&gz===0)||(gx===-3&&gz===2)||(gx===4&&gz===-2)||(gx===1&&gz===4)||(gx===-4&&gz===-3);
-    const split = !skylineOutlier&&seeded(gx,gz,1) > .62;
+    const launchCorridor=(gx===0||gx===1)&&gz>=-5&&gz<=0;
+    const split = !skylineOutlier&&seeded(gx,gz,1) > (launchCorridor ? .62:.44);
     if (!split) {
       const inset=2.7;
-      const h=(48 + seeded(gx,gz,2)*125 + downtown*105)*BUILDING_HEIGHT_SCALE*(skylineOutlier?2.35:1);
+      const h=(48 + seeded(gx,gz,2)*125 + downtown*105)*BUILDING_HEIGHT_SCALE*(skylineOutlier?2.35:launchCorridor?1:.87+seeded(gx,gz,11)*.69);
       const palette=[0xd2c39f,0xe1d5b7,0xb9aa85,0xc8b78f,0x9e8d6d,0x766b58,0x3d3a34];
       const glassy=seeded(gx,gz,7)>.78;
       addBuilding(cx,cz,BLOCK-inset*2,BLOCK-inset*2,h,palette[Math.floor(seeded(gx,gz,5)*palette.length)],glassy);
@@ -542,7 +626,7 @@ for (let gx=-HALF_CITY; gx<=HALF_CITY; gx++) {
       const gap=3, w=(BLOCK-gap*3)/2;
       for (let ix=-1; ix<=1; ix+=2) for (let iz=-1; iz<=1; iz+=2) {
         const bx=cx+ix*(w+gap)/2, bz=cz+iz*(w+gap)/2;
-        const h=(34+seeded(gx*3+ix,gz*3+iz,8)*105+downtown*58)*BUILDING_HEIGHT_SCALE;
+        const h=(34+seeded(gx*3+ix,gz*3+iz,8)*105+downtown*58)*BUILDING_HEIGHT_SCALE*(launchCorridor?1:1+seeded(bx,bz,33)**4*1.36);
         const palette=[0xd8caab,0xc1b18d,0xe4dac1,0xa69574,0x675f50];
         addBuilding(bx,bz,w,w,h,palette[Math.floor(seeded(bx,bz,4)*palette.length)],seeded(bx,bz,3)>.82);
       }
@@ -550,53 +634,30 @@ for (let gx=-HALF_CITY; gx<=HALF_CITY; gx++) {
   }
 }
 
-for(const {material,parts} of buildingBatches.values()){
+for(const {material,parts,block} of buildingBatches.values()){
   const mesh=new THREE.Mesh(mergeGeometries(parts),material);
   mesh.castShadow=material!==mats.sidewalk;
   mesh.receiveShadow=true;
   mesh.geometry.computeBoundingSphere();
+  block.near.push(mesh);
+  cityMeshes.push({mesh,center:mesh.geometry.boundingSphere.center,material});
   world.add(mesh);
 }
 buildingBatches.clear();
+skyline.finish();
+details.finish();
+trim.finish();
 
 addInstancedParts(doorInstances,new THREE.MeshStandardMaterial({color:0x252321,emissive:0x0b0a09,roughness:.3,metalness:.5}),true);
-addInstancedParts(windowInstances,new THREE.MeshStandardMaterial({color:0x34393a,roughness:.25,metalness:.3}),false);
 addInstancedParts(balconyInstances,new THREE.MeshStandardMaterial({color:0xb9aa89,roughness:.86,metalness:.02}),true);
 addInstancedParts(railingInstances,new THREE.MeshStandardMaterial({color:0x403d36,roughness:.38,metalness:.62}),false);
-addInstancedParts(corniceInstances,new THREE.MeshStandardMaterial({color:0xd8caa7,roughness:.9,metalness:0}),true);
-addInstancedParts(rooftopUnitInstances,new THREE.MeshStandardMaterial({color:0x6e706b,roughness:.74,metalness:.28}),true);
-const warmWindowMaterial=new THREE.MeshStandardMaterial({color:0xffe2a0,emissive:0xffad32,emissiveIntensity:0,roughness:.14,metalness:.05});
-const coolWindowMaterial=new THREE.MeshStandardMaterial({color:0xe4f3ff,emissive:0x8bc6ff,emissiveIntensity:0,roughness:.12,metalness:.08});
-buildingLightMaterials.push(warmWindowMaterial,coolWindowMaterial);
-addInstancedParts(warmWindowLightInstances,warmWindowMaterial,false);
-addInstancedParts(coolWindowLightInstances,coolWindowMaterial,false);
+addInstancedParts(corniceInstances,new THREE.MeshStandardMaterial({color:0x746877,roughness:.94,metalness:0}),true);
 buildColliderGrid();
 
-const roadMarkings=[];
-for (let i=-HALF_CITY-1; i<=HALF_CITY+1; i++) {
-  const x=i*CELL+CELL/2;
-  const rx=new THREE.Mesh(new THREE.PlaneGeometry(ROAD,CITY_EDGE*2),mats.road);
-  rx.receiveShadow=true; rx.rotation.x=-Math.PI/2; rx.position.set(x,.012,0); world.add(rx);
-  const z=i*CELL+CELL/2;
-  const rz=new THREE.Mesh(new THREE.PlaneGeometry(CITY_EDGE*2,ROAD),mats.road);
-  rz.receiveShadow=true; rz.rotation.x=-Math.PI/2; rz.position.set(0,.014,z); world.add(rz);
-  for(let t=-CITY_EDGE+10;t<CITY_EDGE;t+=22){
-    instancePart(roadMarkings,x,.026,t,.32,.01,8);
-    instancePart(roadMarkings,t,.027,z,8,.01,.32);
-  }
-}
-addInstancedParts(roadMarkings,mats.stripe);
-
-// Manhattan street furniture: zebra crossings and closely spaced curb lights.
-const benches=[],crosswalkParts=[],streetlightPoles=[],streetlightHeads=[];
+// Crossings and lane lines are painted into the asphalt tile.
+const benches=[],streetlightPoles=[],streetlightHeads=[];
 for(let gx=-HALF_CITY;gx<=HALF_CITY;gx++)for(let gz=-HALF_CITY;gz<=HALF_CITY;gz++){
   const x=gx*CELL+CELL/2,z=gz*CELL+CELL/2;
-  if((gx+gz)%2===0){
-    for(let stripe=-3;stripe<=3;stripe++){
-      instancePart(crosswalkParts,x+stripe*1.45,.045,z-8, .68,.045,6.8);
-      instancePart(crosswalkParts,x-8,.046,z+stripe*1.45,6.8,.045,.68);
-    }
-  }
   if((gx+gz)%3===0){
     const bx=gx*CELL+BLOCK/2-1,bz=gz*CELL;
     instancePart(benches,bx,.99,bz,.85,.22,2.4);
@@ -611,7 +672,6 @@ for(let gx=-HALF_CITY;gx<=HALF_CITY;gx++)for(let gz=-HALF_CITY;gz<=HALF_CITY;gz+
   }
 }
 addInstancedParts(benches,mats.roof,true);
-addInstancedParts(crosswalkParts,new THREE.MeshStandardMaterial({color:0xc9c6bc,roughness:.92}),false);
 addInstancedParts(streetlightPoles,new THREE.MeshStandardMaterial({color:0x202321,roughness:.42,metalness:.72}),true);
 const streetlightMaterial=new THREE.MeshStandardMaterial({color:0xf5db9d,emissive:0xffb43b,emissiveIntensity:.18,roughness:.3});
 addInstancedParts(streetlightHeads,streetlightMaterial,false);
@@ -731,14 +791,17 @@ for(let i=0;i<PEDESTRIAN_COUNT;i++){
   const routeSlot=Math.floor(i/ROUTE_COUNT),routeSlots=Math.ceil(PEDESTRIAN_COUNT/ROUTE_COUNT);
   pedestrianVariants[i]=i%4;
   pedestrianScales[i]=2.25+seeded(i,101,2)*.25;
-  pedestrians.push({index:i,axis,direction,roadCenter,side,travel:-CITY_EDGE+(routeSlot+seeded(i,83,8)*.8)*(2*CITY_EDGE/routeSlots),speed:.72+seeded(i,89,2)*.72,phase:seeded(i,97,5)*Math.PI*2});
+  pedestrians.push({index:i,scale:pedestrianScales[i],axis,direction,roadCenter,side,travel:-CITY_EDGE+(routeSlot+seeded(i,83,8)*.8)*(2*CITY_EDGE/routeSlots),speed:.72+seeded(i,89,2)*.72,phase:seeded(i,97,5)*Math.PI*2});
 }
 
 const trafficDummy=new THREE.Object3D();
 function updateCityLife(dt){
   const now=performance.now()*.001;
   let visibleVehicles=0;
-  const trafficRange=graphics.value==='performance'?150:350;
+  nearestVehicle=null;
+  let nearestSquared=24*24;
+  const trafficRange=ranges[graphics.value].traffic;
+  let visibleWheels=0;
   for(let i=0;i<trafficVehicles.length;i++){
     const v=trafficVehicles[i];
     v.travel+=v.direction*v.speed*dt;
@@ -747,14 +810,20 @@ function updateCityLife(dt){
     const x=v.axis==='x'?v.travel:lane,z=v.axis==='z'?v.travel:lane;
     const yaw=v.axis==='z'?(v.direction>0?0:Math.PI):(v.direction>0?Math.PI/2:-Math.PI/2);
     v.x=x;v.z=z;
-    if(Math.abs(x-state.pos.x)>trafficRange || Math.abs(z-state.pos.z)>trafficRange)continue;
+
+    const distanceSquared=(x-state.pos.x)**2+(z-state.pos.z)**2+state.pos.y**2;
+    if(distanceSquared>trafficRange*trafficRange)continue;
+    if(distanceSquared<nearestSquared){
+      nearestSquared=distanceSquared;
+      nearestVehicle=v;
+    }
     const slot=visibleVehicles++;
     trafficBodyMesh.setColorAt(slot,v.color);
     trafficDummy.position.set(x,0,z);
     trafficDummy.rotation.set(0,yaw,0);
     trafficDummy.scale.set(v.width/1.78,1,v.bus?1.95:1);
     trafficDummy.updateMatrix();
-    wheelMesh.setMatrixAt(slot,trafficDummy.matrix);
+    if(distanceSquared<85*85)wheelMesh.setMatrixAt(visibleWheels++,trafficDummy.matrix);
     trafficDummy.position.set(x,v.height/2+.28,z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.width,v.height,v.length);trafficDummy.updateMatrix();trafficBodyMesh.setMatrixAt(slot,trafficDummy.matrix);
     const cabinH=v.bus?2.05:.64;
     trafficDummy.position.y=v.height+cabiny(cabinH);trafficDummy.scale.set(v.width*.82,cabinH,v.length*(v.bus?.82:.48));trafficDummy.updateMatrix();trafficCabinMesh.setMatrixAt(slot,trafficDummy.matrix);
@@ -766,20 +835,32 @@ function updateCityLife(dt){
     }
     trafficDummy.position.set(x,v.height+(v.bus?2.43:1.03),z);trafficDummy.rotation.set(0,yaw,0);trafficDummy.scale.set(v.taxi?.72:0,v.taxi?.22:0,v.taxi?.38:0);trafficDummy.updateMatrix();taxiSignMesh.setMatrixAt(slot,trafficDummy.matrix);
   }
-  wheelMesh.count=trafficBodyMesh.count=trafficCabinMesh.count=taxiSignMesh.count=visibleVehicles;
+  vehicleRange=Math.sqrt(nearestSquared);
+  wheelMesh.count=visibleWheels;
+  trafficBodyMesh.count=trafficCabinMesh.count=taxiSignMesh.count=visibleVehicles;
   trafficLightMesh.count=visibleVehicles*2;
   trafficBodyMesh.instanceColor.needsUpdate=true;
   wheelMesh.instanceMatrix.needsUpdate=true;
   trafficBodyMesh.instanceMatrix.needsUpdate=true;trafficCabinMesh.instanceMatrix.needsUpdate=true;trafficLightMesh.instanceMatrix.needsUpdate=true;taxiSignMesh.instanceMatrix.needsUpdate=true;
+  let visiblePeople=0;
+  const crowdRange=Math.min(180,trafficRange);
   for(const p of pedestrians){
     p.travel+=p.direction*p.speed*dt;
     if(p.travel>CITY_EDGE)p.travel=-CITY_EDGE;if(p.travel<-CITY_EDGE)p.travel=CITY_EDGE;
     const curb=p.roadCenter+p.side*(ROAD/2+1.25);
-    const offset=p.index*3;
-    pedestrianPositions[offset]=p.axis==='x'?p.travel:curb;
+    const x=p.axis==='x'?p.travel:curb,z=p.axis==='z'?p.travel:curb;
+    if((x-state.pos.x)**2+(z-state.pos.z)**2+state.pos.y**2>crowdRange*crowdRange)continue;
+    const offset=visiblePeople*3;
+    pedestrianVariants[visiblePeople]=p.index%4;
+    pedestrianScales[visiblePeople++]=p.scale;
+    pedestrianPositions[offset]=x;
     pedestrianPositions[offset+1]=1.18+Math.sin(now*7+p.phase)*.025;
-    pedestrianPositions[offset+2]=p.axis==='z'?p.travel:curb;
+    pedestrianPositions[offset+2]=z;
   }
+  pedestrianGeometry.instanceCount=visiblePeople;
+  crowdPass.enabled=visiblePeople>0;
+  pedestrianGeometry.attributes.instanceVariant.needsUpdate=true;
+  pedestrianGeometry.attributes.instanceScale.needsUpdate=true;
   pedestrianPositionAttribute.needsUpdate=true;
 }
 
@@ -789,11 +870,11 @@ let nightMode=true;
 let nightBlend=1;
 document.body.classList.add('nightMode');
 const dayBackground=new THREE.Color(0x70b9e3),nightBackground=new THREE.Color(0x060b1f);
-const dayFog=new THREE.Color(0xbcd8df),nightFog=new THREE.Color(0x160d2c);
-const dayAmbientSky=new THREE.Color(0xf5fbff),nightAmbientSky=new THREE.Color(0x5b8cff);
-const dayAmbientGround=new THREE.Color(0x594f42),nightAmbientGround=new THREE.Color(0x3d1828);
-const daySun=new THREE.Color(0xfff2d0),nightMoon=new THREE.Color(0xdbe6ff);
-const daySidewalk=new THREE.Color(0x8c8a80),nightSidewalk=new THREE.Color(0x3b3f47);
+const dayFog=new THREE.Color(0x977a9f),nightFog=new THREE.Color(0x160d2c);
+const dayAmbientSky=new THREE.Color(0xc2c6ff),nightAmbientSky=new THREE.Color(0x5b8cff);
+const dayAmbientGround=new THREE.Color(0x7c739b),nightAmbientGround=new THREE.Color(0x3d1828);
+const daySun=new THREE.Color(0xffb079),nightMoon=new THREE.Color(0xdbe6ff);
+const daySidewalk=new THREE.Color(0xffefed),nightSidewalk=new THREE.Color(0x97a0cc);
 
 function toggleNightMode(){
   nightMode=!nightMode;
@@ -815,31 +896,23 @@ function updateDayNight(dt){
   scene.fog.density=THREE.MathUtils.lerp(.0009,.00072,nightBlend);
   ambientLight.color.copy(dayAmbientSky).lerp(nightAmbientSky,nightBlend);
   ambientLight.groundColor.copy(dayAmbientGround).lerp(nightAmbientGround,nightBlend);
-  ambientLight.intensity=THREE.MathUtils.lerp(2.55,1.08,nightBlend);
+  ambientLight.intensity=THREE.MathUtils.lerp(2.07,1.35,nightBlend);
   sun.color.copy(daySun).lerp(nightMoon,nightBlend);
-  sun.intensity=THREE.MathUtils.lerp(2.15,.62,nightBlend);
-  renderer.toneMappingExposure=THREE.MathUtils.lerp(1.08,1.02,nightBlend);
+  sun.intensity=THREE.MathUtils.lerp(3.2,.97,nightBlend);
+  renderer.toneMappingExposure=THREE.MathUtils.lerp(.86,.93,nightBlend);
   mats.sidewalk.color.copy(daySidewalk).lerp(nightSidewalk,nightBlend);
   mats.sidewalk.roughness=THREE.MathUtils.lerp(.92,.98,nightBlend);
   mats.road.roughness=THREE.MathUtils.lerp(.9,.28,nightBlend);
   mats.road.metalness=THREE.MathUtils.lerp(0,.35,nightBlend);
-  heroRimLight.intensity=3.2*nightBlend;
-  heroMagentaRim.intensity=2.4*nightBlend;
+  heroRimLight.intensity=.48+1.25*nightBlend;
+  heroMagentaRim.intensity=1.2+1.2*nightBlend;
   if(!soundMuted&&nightMusic.src&&!nightMusic.paused){
     nightMusic.volume=.42*nightBlend;
   }
-  streetlightMaterial.emissiveIntensity=THREE.MathUtils.lerp(.18,6.2,nightBlend);
-  headlightMaterial.emissiveIntensity=THREE.MathUtils.lerp(.8,6.8,nightBlend);
+  streetlightMaterial.emissiveIntensity=THREE.MathUtils.lerp(1.35,4.1,nightBlend);
+  headlightMaterial.emissiveIntensity=THREE.MathUtils.lerp(.75,4.2,nightBlend);
   taxiSignMaterial.emissiveIntensity=THREE.MathUtils.lerp(.12,2.8,nightBlend);
-  for(const material of buildingLightMaterials){
-    material.visible=nightBlend>.02;
-    material.transparent=true;
-    material.depthWrite=false;
-    material.opacity=nightBlend*.8;
-  }
-  warmWindowMaterial.emissiveIntensity=THREE.MathUtils.lerp(0,3.8,nightBlend);
-  coolWindowMaterial.emissiveIntensity=THREE.MathUtils.lerp(0,4.5,nightBlend);
-  for(const entry of nightBuildingMaterials)entry.material.emissiveIntensity=entry.intensity*nightBlend;
+
 }
 
 // Articulated red-and-blue web hero, designed to read clearly through the close FPV chase camera.
@@ -850,9 +923,21 @@ hero.add(heroRimLight);
 const heroMagentaRim=new THREE.PointLight(0xff2a85,0,12);
 heroMagentaRim.position.set(1.2,1.1,1.4);
 hero.add(heroMagentaRim);
-const navy = new THREE.MeshStandardMaterial({color:0x234360,emissive:0x19324a,roughness:.55});
+const navy = new THREE.MeshStandardMaterial({color:0x172947,emissive:0x101832,roughness:.55});
 const white = new THREE.MeshStandardMaterial({color:0xf2f5f8,roughness:.45});
 const red = new THREE.MeshStandardMaterial({color:0xc71f2b,emissive:0x600f1c,roughness:.48,metalness:.08});
+
+// Cloth catches a thin, cool rim in the shadow of a building. Keep the
+// character geometry, colors and articulation independent from this finish.
+for(const material of [navy,red]){
+  material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      float rim=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),3.);
+      vec3 edgeColor=mix(vec3(.18,.32,.75),vec3(1.,.4,.21),smoothstep(-.35,.55,normal.x));
+      outgoingLight+=edgeColor*rim*(.27+.45*max(normal.y,0.));
+      #include <opaque_fragment>`);
+  };
+}
 
 const torsoProfile=[[-1.05,.22],[-.91,.42],[-.60,.45],[-.31,.39],[.05,.49],[.44,.64],[.68,.61],[.84,.39],[.91,.22]];
 const torsoGeometry=new THREE.LatheGeometry(torsoProfile.map(([y,r])=>new THREE.Vector2(r,y)),24);
@@ -866,7 +951,9 @@ function joint(parent,x,y,z=0){
   parent.add(bone);
   return bone;
 }
-const hips=joint(hero,0,-.65);
+const motion=new AirMotion();
+const flipPivot=joint(hero,0,0);
+const hips=joint(flipPivot,0,-.65);
 const spine=joint(hips,0,.65);
 spine.add(torso,chest);
 const neck=joint(spine,0,1.06);
@@ -914,6 +1001,8 @@ backMark.position.z=-.425;
 backMark.scale.setScalar(.73);
 spine.add(backMark);
 scene.add(hero);
+const contactShadow=footShadow();
+scene.add(contactShadow);
 
 // Collision dimensions match the visible character, including the arms,
 // head, and the full length of the legs.
@@ -954,13 +1043,14 @@ function separateWallPose(){
 
 function streetSurfaceY(x,z){
   const gx=Math.round(x/CELL),gz=Math.round(z/CELL);
-  const onBlock=Math.abs(gx)<=HALF_CITY && Math.abs(gz)<=HALF_CITY
+  if(onRiver(z))return bridgeHeight(x,z)??-Infinity;
+  const onBlock=Math.abs(gx)<=HALF_CITY && (Math.abs(gz)<=HALF_CITY || (gz<=-21&&gz>=-24))
     && Math.abs(x-gx*CELL)<=BLOCK/2 && Math.abs(z-gz*CELL)<=BLOCK/2;
   return onBlock?.42:.014;
 }
 
 const state={
-  pos:new THREE.Vector3(CELL/2,88,35), vel:new THREE.Vector3(0,-2,-24),
+  pos:new THREE.Vector3(), vel:new THREE.Vector3(),
   heading:Math.PI, grounded:false, started:false,
   rooftop:false, phase:0, zipTarget:null, launchWindow:0,
   wallNormal:new THREE.Vector3(), wallContact:false, mode:"air", landingBlend:0,
@@ -987,16 +1077,17 @@ webs.left.line=makeWebLine(); webs.right.line=makeWebLine();
 
 const tmp=new THREE.Vector3(), tmp2=new THREE.Vector3(), tmp3=new THREE.Vector3();
 function headingForward(out=new THREE.Vector3()){ return out.set(Math.sin(state.heading),0,Math.cos(state.heading)).normalize(); }
-function headingRight(out=new THREE.Vector3()){ const f=headingForward(tmp3); return out.set(f.z,0,-f.x).normalize(); }
+function headingRight(out=new THREE.Vector3()){ const f=headingForward(tmp3); return out.set(-f.z,0,f.x).normalize(); }
 
 // Aim at the selected architecture, then attach to the first solid surface
 // along that sightline. The preview and both input paths use this same query.
 function findAnchor(which){
   const forward=headingForward(new THREE.Vector3());
   const side=headingRight(new THREE.Vector3()).multiplyScalar(which==='left'?-1:1);
-  const desired=state.pos.clone().addScaledVector(forward,60).addScaledVector(side,22)
-    .addScaledVector(state.vel,.35);
-  desired.y+=38;
+  const floor=Math.max(0,streetSurfaceY(state.pos.x,state.pos.z));
+  const desired=state.pos.clone().addScaledVector(forward,43).addScaledVector(side,17)
+    .addScaledVector(state.vel,.29);
+  desired.y=state.pos.y+46+Math.max(0,state.vel.y)*.25;
   let best=null,score=Infinity;
   const candidates=nearbyColliders(state.pos,state.pos,180);
   const point=new THREE.Vector3();
@@ -1004,11 +1095,7 @@ function findAnchor(which){
     point.set(THREE.MathUtils.clamp(desired.x,b.minX,b.maxX),
       THREE.MathUtils.clamp(desired.y,b.bottom,b.top),
       THREE.MathUtils.clamp(desired.z,b.minZ,b.maxZ));
-    const distance=point.distanceTo(state.pos);
-    if(distance<5 || distance>180 || point.y<state.pos.y-7)continue;
-    const ahead=(point.x-state.pos.x)*forward.x+(point.z-state.pos.z)*forward.z;
-    if(ahead< -12)continue;
-    const rank=point.distanceToSquared(desired);
+    const rank=anchorCost(point,state.pos,forward,side,desired,floor);
     if(rank<score){score=rank;best=point.clone();}
   }
   if(!best)return null;
@@ -1022,13 +1109,16 @@ function findAnchor(which){
     const distance=point.distanceTo(state.pos);
     if(distance<nearest){nearest=distance;anchor=point.clone();}
   }
-  return nearest>=4 && nearest<=180 ? anchor : null;
+  return nearest>=4 && nearest<=180 && anchor.y>=state.pos.y-3 ? anchor : null;
 }
 function attachWeb(which){
   const web=webs[which];
   if(web.active || state.zipTarget || waitForWebRelease.has(which))return;
+  if(web.retry>0)return;
   const best=findAnchor(which);
-  if(!best)return;
+  if(!best){web.retry=.055;return;}
+  web.tension=0;
+  web.retract=0;
   web.anchor.copy(best);
   web.rope=state.pos.distanceTo(best);
   web.age=0; web.active=true; web.line.visible=true;
@@ -1040,15 +1130,26 @@ function detachWeb(which){
   (which==='left'?leftWebBtn:rightWebBtn).classList.remove('active');
   if(!w.active)return;
   playWebRelease(which);
-  w.active=false; w.line.visible=false;
+  w.active=false;
+  w.retract=Math.min(1,w.age/.09);
+  w.retry=0;
+  if(!webs.left.active&&!webs.right.active){
+    motion.release=1;
+    state.coast=.48;
+  }
 }
 function updateWebLine(web,wrist,dt){
-  if(!web.active)return;
+  if(!web.active){
+    web.retract=Math.max(0,(web.retract||0)-dt/.13);
+    web.line.visible=web.retract>0;
+    if(!web.line.visible)return;
+  }
   web.age+=dt;
   const hand=wrist.getWorldPosition(tmp);
   const positions=web.line.geometry.attributes.position;
-  const slack=Math.min(4,Math.max(0,web.rope-hand.distanceTo(web.anchor))*.25);
-  const reach=Math.min(1,web.age/.09);
+  const slack=Math.min(5,Math.max(0,web.rope-hand.distanceTo(web.anchor))*.32)*(1-web.tension);
+  const reach=web.active?Math.min(1,web.age/.09):web.retract;
+  web.line.material.opacity=web.active ? .8+.19*web.tension : .86*reach;
   for(let i=0;i<positions.count;i++){
     const t=i/(positions.count-1)*reach;
     const bend=Math.sin(Math.PI*t);
@@ -1059,27 +1160,6 @@ function updateWebLine(web,wrist,dt){
   }
   positions.needsUpdate=true;
 }
-function webPhysics(web,dt,constraintScale=1){
-  if(!web.active)return;
-  const radial=tmp.copy(state.pos).sub(web.anchor); const dist=radial.length(); if(dist<.001)return; radial.divideScalar(dist);
-  // Crisp pendulum constraint: cancel outward radial velocity and smoothly
-  // project position onto the rope sphere so momentum flows along the arc.
-  const outward=state.vel.dot(radial);
-  const allowed=(web.rope-dist)/dt;
-  if(outward>allowed)state.vel.addScaledVector(radial,allowed-outward);
-  // Swing assistance acts along the rope tangent, so holding Up adds a clean
-  // arc instead of fighting the constraint and producing a stutter.
-  if(held('ArrowUp')){
-    const tangent=headingForward(tmp2);
-    tangent.addScaledVector(radial,-tangent.dot(radial));
-    if(tangent.lengthSq()>.001){
-      tangent.normalize();
-      const assist=state.vel.length()<22?22:14;
-      state.vel.addScaledVector(tangent,assist*dt*constraintScale);
-    }
-  }
-}
-
 function sweptWallHit(start,end,b){
   const minX=b.minX-HERO_RADIUS,maxX=b.maxX+HERO_RADIUS;
   const minZ=b.minZ-HERO_RADIUS,maxZ=b.maxZ+HERO_RADIUS;
@@ -1191,6 +1271,15 @@ function collideBuildings(previousPos){
     const inward=state.vel.dot(state.wallNormal);
     if(inward<0){
       state.vel.addScaledVector(state.wallNormal,-inward);
+      // Let a glancing swing carry on down the street. Never push through
+      // a corner that has already cancelled the remaining slide.
+      if(webs.left.active||webs.right.active){
+        const axis=firstHit.nx?'z':'x';
+        const slide=state.vel[axis];
+        if(Math.abs(slide)>6){
+          state.vel[axis]=Math.sign(slide)*Math.hypot(slide,inward*.65);
+        }
+      }
     }
   }
 }
@@ -1263,6 +1352,7 @@ function startZip(){
   webs.left.anchor.z=THREE.MathUtils.clamp(best.z,bestRoof.minZ,bestRoof.maxZ);
   webs.left.age=0;
   webs.left.rope=0;
+  webs.left.tension=1;
   webs.left.line.visible=true;
   playWebShot('left');
 }
@@ -1271,19 +1361,49 @@ function endZip(){
   state.zipTarget=null;
   detachWeb('left');
 }
-function reset(){
+const startLocation=document.querySelector('#startLocation');
+function reset(location=startLocation.value){
   if(held('KeyZ'))waitForWebRelease.add('left');
   if(held('KeyX'))waitForWebRelease.add('right');
   endZip();state.launchWindow=0;state.wallContact=false;state.jumpBuffer=0;
-  state.pos.set(CELL/2,88,35);state.heading=Math.PI;state.grounded=false;state.rooftop=false;state.boost=100;state.distance=0;
+  state.pos.set(launchPoint.x,launchHeight+.4+HERO_FOOT_OFFSET,launchPoint.z);
+  state.heading=Math.PI-.09;
+  state.grounded=true;state.rooftop=true;state.boost=100;state.distance=0;
+  if(location!=='tower'){
+    const north=location.startsWith('north');
+    state.pos.set(location==='west'||location==='north-west'?BRIDGES[0]:BRIDGES[1],
+      .014+HERO_FOOT_OFFSET,north?NORTH_BANK-12:SOUTH_BANK+12);
+    state.heading=north?0:Math.PI;
+    state.rooftop=false;
+  }
   detachWeb('left');detachWeb('right');
-  state.vel.set(0,-2,-24);
-  state.coyote=0; state.mode="air"; state.phase=0; state.landingBlend=0;
+  motion.reset();
+  state.coast=0;
+  for(const web of Object.values(webs)){
+    web.line.visible=false;web.retract=0;web.retry=0;
+  }
+  flipPivot.rotation.x=0;
+  state.vel.set(0,0,0);
+  camYawOffset=camYawTarget=camBank=camLift=camRelease=camDrift=0;
+  camPitchOffset=camPitchTarget=.12;
+  state.coyote=0; state.mode="ground"; state.phase=0; state.landingBlend=0;
   swingTargetMarker.visible=false; previewTimer=0;
   alignSpawnCamera();
 }
 function queueJump(){ state.jumpBuffer=.14; }
+function onLaunchDeck(){
+  return state.grounded && Math.abs(state.pos.y-launchHeight-.4-HERO_FOOT_OFFSET)<.05 &&
+    Math.hypot(state.pos.x-launchPoint.x,state.pos.z-launchPoint.z)<launchPoint.radius+.24;
+}
 function doJump(){
+  if(onLaunchDeck()){
+    state.vel.copy(headingForward(tmp2)).multiplyScalar(28);
+    state.vel.y=8;
+    state.grounded=false;
+    state.coyote=0;
+    playJump();
+    return;
+  }
   if(state.launchWindow>0){
     state.launchWindow=0;state.grounded=false;
     state.vel.copy(headingForward(tmp2)).multiplyScalar(38);state.vel.y=18;
@@ -1303,9 +1423,12 @@ addEventListener('keydown',e=>{
   if(!keys.has(e.code)){
     if(e.code==='Space')queueJump();
     if(e.code==='KeyC')startZip();
+    if(e.code==='KeyF')motion.flip(state);
     if(e.code==='KeyR')reset();
     if(e.code==='KeyN')toggleNightMode();
     if(e.code==='KeyM')toggleSound();
+    if(e.code==='KeyP')frameReadout.hidden=!frameReadout.hidden;
+    if(e.code==='KeyU')document.body.classList.toggle('cleanView');
     if(e.code==='KeyH'&&tutorialCard)setTutorialOpen(tutorialCard.hidden);
     if(e.code==='KeyV'){camYawTarget=0;camPitchTarget=.12;}
   }
@@ -1329,6 +1452,7 @@ const chaseCamera=new ChaseCamera();
 const camLookSmoothed=new THREE.Vector3();
 const cameraOffset=new THREE.Vector3();
 let previewTimer=0;
+let camBank=0,camLift=0,camRelease=0,camDrift=0;
 let camYawOffset=0,camPitchOffset=.12,camYawTarget=0,camPitchTarget=.12,camPointerId=null,camLastX=0,camLastY=0;
 renderer.domElement.addEventListener('pointerdown',e=>{
   if(e.target!==renderer.domElement||camPointerId!==null)return;
@@ -1354,20 +1478,22 @@ function alignSpawnCamera(){
   hero.position.copy(state.pos);
   hero.rotation.set(0,state.heading,0);
   const forward=headingForward(tmp);
-  camera.position.copy(state.pos).addScaledVector(forward,-8);
-  camera.position.y+=2.25;
+  const onDeck=onLaunchDeck();
+  if(onDeck)forward.applyAxisAngle(UP,.54);
+  camera.position.copy(state.pos).addScaledVector(forward,onDeck?-5.28*Math.cos(.6):-5);
+  camera.position.y+=onDeck ? .34+5.28*Math.sin(.6):1.6;
   cameraOffset.subVectors(camera.position,state.pos);
   chaseCamera.reset(cameraOffset);
-  camLookSmoothed.set(0,.35,0);
-  camera.fov=70; camera.updateProjectionMatrix();
+  camLookSmoothed.set(0,onDeck ? .08:.35,0);
+  camera.fov=onDeck?54:70; camera.updateProjectionMatrix();
   camera.lookAt(tmp2.copy(state.pos).add(camLookSmoothed));
 }
 startBtn.addEventListener('click',()=>{
   initAudio();
   syncNightMusic();
-  alignSpawnCamera();
+  reset();
   state.started=true;
-  setTutorialOpen(true);
+  setTutorialOpen(false);
   startScreen.style.display='none';
 });
 soundToggle.addEventListener('click',e=>{e.stopPropagation();toggleSound();});
@@ -1382,6 +1508,7 @@ for(const button of document.querySelectorAll('[data-control]')){
     button.classList.add('active');
     if(code === 'Space') queueJump();
     if(code === 'KeyC') startZip();
+    if(code === 'KeyF') motion.flip(state);
   });
   function release(event){
     if(touchPointers.get(code) !== event.pointerId) return;
@@ -1400,7 +1527,8 @@ function releaseWeb(code){
   if(which){waitForWebRelease.delete(which);detachWeb(which);}
 }
 
-addEventListener('blur', () => {
+function clearControls(){
+  camPointerId=null;
   endZip();
   keys.clear();
   touchPointers.clear();
@@ -1408,13 +1536,47 @@ addEventListener('blur', () => {
   document.querySelectorAll('[data-control].active').forEach(button => button.classList.remove('active'));
   releaseWeb('KeyZ');
   releaseWeb('KeyX');
-});
+  waitForWebRelease.clear();
+}
+addEventListener('blur',clearControls);
 
 const showAnchor=document.querySelector('#showAnchor');
 const clock=new THREE.Clock();
+const minimap=document.querySelector('#minimap');
+const minimapCtx=minimap?minimap.getContext('2d'):null;
+let minimapTick=0;
+function drawMinimap(){
+  if(!minimapCtx)return;
+  const w=minimap.width,h=minimap.height,r=w/2,scale=.42;
+  minimapCtx.clearRect(0,0,w,h);
+  minimapCtx.save();
+  minimapCtx.beginPath();minimapCtx.arc(r,r,r-2,0,Math.PI*2);minimapCtx.clip();
+  minimapCtx.fillStyle='rgba(6,13,28,0.75)';minimapCtx.fillRect(0,0,w,h);
+  minimapCtx.fillStyle='rgba(36,68,110,0.85)';
+  minimapCtx.strokeStyle='rgba(0,229,255,0.35)';
+  for(const b of nearbyColliders(state.pos,state.pos,140)){
+    const x1=r+(b.minX-state.pos.x)*scale,z1=r+(b.minZ-state.pos.z)*scale;
+    const bw=(b.maxX-b.minX)*scale,bd=(b.maxZ-b.minZ)*scale;
+    minimapCtx.fillRect(x1,z1,bw,bd);
+    minimapCtx.strokeRect(x1,z1,bw,bd);
+  }
+  minimapCtx.translate(r,r);
+  minimapCtx.rotate(-state.heading);
+  minimapCtx.fillStyle='#ff2a85';
+  minimapCtx.strokeStyle='#00e5ff';
+  minimapCtx.lineWidth=1.5;
+  minimapCtx.beginPath();
+  minimapCtx.moveTo(0,-7);minimapCtx.lineTo(5,6);minimapCtx.lineTo(0,3);minimapCtx.lineTo(-5,6);
+  minimapCtx.closePath();minimapCtx.fill();minimapCtx.stroke();
+  minimapCtx.restore();
+}
+
 function update(dt){
   if(!state.started)return;
   dt=Math.min(dt,1/30);
+  state.coast=Math.max(0,state.coast-dt);
+  webs.left.retry=Math.max(0,webs.left.retry-dt);
+  webs.right.retry=Math.max(0,webs.right.retry-dt);
   // Retry while held: if a tower was out of range on the first frame, the web attaches as soon as one is valid.
   if(held('KeyZ')&&!webs.left.active)attachWeb('left');
   if(held('KeyX')&&!webs.right.active)attachWeb('right');
@@ -1451,7 +1613,8 @@ function update(dt){
     } else state.boost=Math.min(100,state.boost+15*dt);
 
     state.vel.y-=21.5*dt;
-    state.vel.multiplyScalar(Math.pow(state.grounded?.985:.9982,dt*60));
+    const drag=state.grounded ? .985 : swinging ? .9995 : state.coast>0 ? .9994 : .9982;
+    state.vel.multiplyScalar(Math.pow(drag,dt*60));
   }else if(climbingWall){
     state.vel.copy(state.wallNormal).multiplyScalar(-2.5);
     state.vel.y=6;
@@ -1463,9 +1626,14 @@ function update(dt){
   const wasWallContact=state.wallContact;
   const impactSpeed=Math.max(0,-state.vel.y);
   const impactHorizontal=horizontalSpeed;
-  const constraintScale=webs.left.active&&webs.right.active?.72:1;
-  if(!state.zipTarget)webPhysics(webs.left,dt,constraintScale);
-  webPhysics(webs.right,dt,constraintScale);
+  if(swinging&&!state.zipTarget){
+    const share=webs.left.active&&webs.right.active ? .5 : 1;
+    const floor=Math.max(0,streetSurfaceY(state.pos.x,state.pos.z))+HERO_FOOT_OFFSET;
+    const pump=held('ArrowUp');
+    for(const web of [webs.left,webs.right]){
+      if(web.active)swingStep(web,state.pos,state.vel,f,dt,pump,share,floor);
+    }
+  }
   state.launchWindow=Math.max(0,state.launchWindow-dt);
   if(state.zipTarget){
     const delta=tmp.copy(state.zipTarget).sub(state.pos);
@@ -1484,7 +1652,12 @@ function update(dt){
   const buildingContact=state.wallContact;
   collideTraffic();
 
-  const standingY=streetSurfaceY(state.pos.x,state.pos.z)+HERO_FOOT_OFFSET;
+  const crossing=onRiver(state.pos.z);
+  const surface=streetSurfaceY(state.pos.x,state.pos.z);
+  // Keep contact on the downhill ramps, but allow flights under the span.
+  const above=previousPos.y-HERO_FOOT_OFFSET>=surface-.35;
+  const standingY=(!crossing||above)?surface+HERO_FOOT_OFFSET:-Infinity;
+  if(crossing&&above&&wasGrounded&&state.vel.y<=0&&state.pos.y-standingY<.3)state.pos.y=standingY;
   if(state.pos.y<=standingY){state.pos.y=standingY;if(state.vel.y<0)state.vel.y=0;state.grounded=true;state.rooftop=false;}
   if(!wasGrounded&&state.grounded)playLanding(impactSpeed);
   else if(!wasWallContact&&state.wallContact&&impactHorizontal>12)playWallImpact(impactHorizontal);
@@ -1496,11 +1669,15 @@ function update(dt){
   if(!wasGrounded && state.grounded)state.landingBlend=Math.min(1,impactSpeed/18);
   else state.landingBlend=THREE.MathUtils.damp(state.landingBlend,0,9,dt);
 
-  const maxH=state.grounded?24:68;
+  const maxH=state.grounded?24:82;
   const hvec=tmp.set(state.vel.x,0,state.vel.z); if(hvec.length()>maxH){hvec.setLength(maxH);state.vel.x=hvec.x;state.vel.z=hvec.z;}
 
   state.distance+=horizontalSpeed*dt;
-  if(state.pos.y<-35||Math.abs(state.pos.x)>CITY_EDGE+10||Math.abs(state.pos.z)>CITY_EDGE+10)reset();
+  if(crossing && state.pos.y-HERO_FOOT_OFFSET<=-2){
+    noiseBurst(.45,.32,500);
+    const north=state.pos.z<(SOUTH_BANK+NORTH_BANK)/2;
+    reset(north?(state.pos.x<0?'north-west':'north'):(state.pos.x<0?'west':'east'));
+  }else if(Math.abs(state.pos.x)>CITY_EDGE+10||state.pos.z>CITY_EDGE+10||state.pos.z<DISTRICT_END)reset();
 
 }
 
@@ -1515,65 +1692,118 @@ function updatePresentation(dt){
   sun.position.copy(sun.target.position).add(sunOffset);
   sun.target.updateMatrixWorld();
   hero.position.copy(state.pos);
+  contactShadow.visible=state.grounded;
+  contactShadow.position.copy(state.pos);
+  contactShadow.position.y-=HERO_FOOT_OFFSET-.011;
+  const speed=state.vel.length();
+  const {dive,rush,fov}=flightView(speed,state.vel.y,!state.grounded&&!climbing&&!state.zipTarget,swinging);
+  lens.uniforms.rush.value=rush;
+  lens.uniforms.dive.value=dive;
+  hero.rotation.order='YXZ';
   const travelYaw=climbing?Math.atan2(-state.wallNormal.x,-state.wallNormal.z):horizontalSpeed>2?Math.atan2(state.vel.x,state.vel.z):state.heading;
   const yawDelta=travelYaw-hero.rotation.y;
   hero.rotation.y+=Math.atan2(Math.sin(yawDelta),Math.cos(yawDelta))*(1-Math.exp(-8*dt));
-  hero.rotation.z=THREE.MathUtils.damp(hero.rotation.z,-steer*.22-state.vel.x*.004,6,dt);
-  hero.rotation.x=THREE.MathUtils.damp(hero.rotation.x,THREE.MathUtils.clamp((climbing?0:state.vel.y)*.012,-.45,.35),5,dt);
+  hero.rotation.z=THREE.MathUtils.damp(hero.rotation.z,-steer*.22+.25*dive+(swinging?(Number(webs.left.active)-Number(webs.right.active))*.24:0),6,dt);
+  hero.rotation.x=THREE.MathUtils.damp(hero.rotation.x,dive*1.94+THREE.MathUtils.clamp((climbing?0:-state.vel.y)*.009,-.32,.27),5,dt);
 
+  const gait=state.grounded||climbing;
+  const onDeck=onLaunchDeck();
+  const run=Math.min(1,horizontalSpeed/6);
+  const lift=THREE.MathUtils.smoothstep(state.vel.y,0,18);
+  const land=state.landingBlend;
+  const blend=1-Math.exp(-14*dt);
+  motion.advance(dt,!gait&&!swinging&&!state.zipTarget&&!state.wallContact,gait);
+  const tuck=motion.tuck;
+  flipPivot.rotation.x=motion.angle;
   state.phase+=dt*(climbing?9:Math.min(15,horizontalSpeed*.8));
+  const breath=Math.sin(performance.now()*.0028)*(state.grounded?1-run:0);
+  const reach=Number(webs.left.active)-Number(webs.right.active);
+  const twist=onDeck ? .065 : gait?Math.sin(state.phase)*.13*run:reach*.32+steer*.18;
+  hips.position.y=THREE.MathUtils.lerp(hips.position.y,-.65-land*.48,blend);
+  spine.rotation.x=THREE.MathUtils.lerp(spine.rotation.x,
+    breath*.025+land*.54+tuck*.52+(state.grounded?run*.18:0),blend);
+  spine.rotation.y=THREE.MathUtils.lerp(spine.rotation.y,twist,blend);
+  neck.rotation.y=-spine.rotation.y*.6;
+  neck.rotation.x=THREE.MathUtils.lerp(neck.rotation.x,-.42*dive-.25*land+.16*tuck,blend);
   for(let i=0;i<2;i++){
     const side=i===0?-1:1;
-    const stride=Math.sin(state.phase)*side*(climbing?1:Math.min(1,horizontalSpeed/6));
-    const tether=i===0?webs.left:webs.right;
+    const stride=Math.sin(state.phase)*side*(climbing?1:run);
+    const tether=i===0?webs.right:webs.left;
     const arm=arms[i],leg=legs[i];
-    const gait=state.grounded||climbing;
-    arm.upper.rotation.z=THREE.MathUtils.damp(arm.upper.rotation.z,side*(tether.active?2.65:.13),10,dt);
-    const fall=THREE.MathUtils.clamp(-state.vel.y/28,0,1);
-    const blend=1-Math.exp(-12*dt);
     const hand=climbing?wallLimbPose(.68,.4+stride*.44,-1):null;
     const foot=climbing?wallLimbPose(.78,-.92-stride*.34,1):null;
-    const armPitch=climbing?hand.upper:gait?stride*.7-state.landingBlend:.15-fall*.85;
-    arm.upper.rotation.x=THREE.MathUtils.lerp(arm.upper.rotation.x,armPitch,blend);
-    arm.lower.rotation.x=THREE.MathUtils.lerp(arm.lower.rotation.x,climbing?hand.lower:tether.active?-.14:-.48-Math.max(0,stride)*.42,blend);
-    leg.upper.rotation.x=THREE.MathUtils.lerp(leg.upper.rotation.x,(climbing?foot.upper:gait?-stride*.72:(i===0?-.52:.22))-state.landingBlend*.85,blend);
-    leg.lower.rotation.x=THREE.MathUtils.lerp(leg.lower.rotation.x,climbing?foot.lower:.18+Math.max(0,gait?stride:-side)*.84+state.landingBlend,blend);
-    leg.end.rotation.x=-leg.lower.rotation.x*.38;
+    const spread=gait ? .13+land*.52 :
+      THREE.MathUtils.lerp(.56+.83*dive+.79*motion.release+.2*steer*side,.18,tuck);
+    const pitch=climbing?hand.upper:gait?stride*.78-land:
+      THREE.MathUtils.lerp(.28-lift*.48-dive*.55,-.88,tuck);
+    aimArm(arm.upper,tether.active?tether.anchor:null,pitch,side*spread,blend);
+    const elbow=climbing?hand.lower:tether.active?-.07:gait?-.32-run*.75:
+      -.48+.35*dive-.74*tuck;
+    arm.lower.rotation.x=THREE.MathUtils.lerp(arm.lower.rotation.x,elbow,blend);
 
+    // Raise the opposite knee as one arm takes the load.
+    const lead=side===(reach||1)?0:1;
+    const kneeLift=lead*(.42+.42*lift+.34*Number(swinging))*(1-.8*dive);
+    const thigh=onDeck?-.12+side*.11:climbing?foot.upper:gait?-stride*.72-land*.91:
+      THREE.MathUtils.lerp(.14-kneeLift-.28*motion.release,-1.68,tuck);
+    const knee=climbing?foot.lower:gait ? .1+Math.max(0,stride)*.88+land*1.56 :
+      THREE.MathUtils.lerp(.24+kneeLift+.3*(1-lead)*(1-dive),2.12,tuck);
+    leg.upper.rotation.x=THREE.MathUtils.lerp(leg.upper.rotation.x,thigh,blend);
+    leg.upper.rotation.z=THREE.MathUtils.lerp(leg.upper.rotation.z,
+      side*(onDeck ? .11 : gait ? .14*land : .09+.24*motion.release+.12*dive),blend);
+    leg.lower.rotation.x=THREE.MathUtils.lerp(leg.lower.rotation.x,knee,blend);
+    leg.end.rotation.x=-leg.lower.rotation.x*.38;
   }
-  spine.rotation.y=Math.sin(state.phase)*.09*(state.grounded?1:0);
-  neck.rotation.y=-spine.rotation.y*.6;
   if(climbing)separateWallPose();
-  updateWebLine(webs.left,arms[0].end,dt);
-  updateWebLine(webs.right,arms[1].end,dt);
-  const speed=state.vel.length();
+  updateWebLine(webs.left,arms[1].end,dt);
+  updateWebLine(webs.right,arms[0].end,dt);
   skyMaterial.uniforms.flightSpeed.value=nightBlend*THREE.MathUtils.clamp((speed-18)/52,0,1);
   updateAudio(speed,swinging,dt);
-  const desiredFov=THREE.MathUtils.clamp(70+speed*.24,70,85);
+  // Release opens the view gradually. Blend back into the chase instead
+  // of snapping the camera when the input switches between arms.
+  camRelease=THREE.MathUtils.damp(camRelease,motion.release,9,dt);
+  camLift=THREE.MathUtils.damp(camLift,swinging?THREE.MathUtils.clamp(state.vel.y/48,-1,1):0,5,dt);
+  const desiredFov=onDeck?54:Math.min(83,fov+camRelease*5);
   camera.fov=THREE.MathUtils.damp(camera.fov,desiredFov,3.8,dt);camera.updateProjectionMatrix();
 
   // Stable chase camera locked behind the hero. Keeping the view aligned with
   // heading avoids the orbiting/360-degree effect caused by velocity drift.
+  if(camPointerId===null&&state.grounded&&(held('ArrowUp')||held('ArrowDown'))){
+    camYawTarget=THREE.MathUtils.damp(camYawTarget,0,2.2,dt);
+  }
   camYawOffset=THREE.MathUtils.damp(camYawOffset,camYawTarget,16,dt);
   camPitchOffset=THREE.MathUtils.damp(camPitchOffset,camPitchTarget,16,dt);
-  const camForward=headingForward(new THREE.Vector3()).applyAxisAngle(UP,camYawOffset);
+  const yawError=travelYaw-state.heading;
+  const drift=camPointerId===null && !gait && horizontalSpeed>6 ?
+    Math.sin(yawError)*.32*THREE.MathUtils.smoothstep(Math.cos(yawError),-.1,.55):0;
+  camDrift=THREE.MathUtils.damp(camDrift,drift,5,dt);
+  const camForward=headingForward(new THREE.Vector3()).applyAxisAngle(UP,camYawOffset+camDrift+(onDeck ? .54:0));
   const speedRatio=THREE.MathUtils.clamp((speed-18)/56,0,1);
-  const distance=climbing?5:state.grounded?5.8:swinging?8:7;
-  const totalDist=distance+speedRatio;
-  const desiredOffset=camForward.clone().multiplyScalar(-totalDist*Math.cos(camPitchOffset));
-  desiredOffset.y=(climbing?1.25:2)+totalDist*Math.sin(camPitchOffset);
-  cameraOffset.lerp(desiredOffset,1-Math.exp(-6.7*dt));
+  const distance=onDeck?5.28:climbing?4.4:state.grounded?4.6:swinging?4.55:4.8;
+  const totalDist=distance+speedRatio*.55-2.5*dive+camRelease*1.55;
+  const approach=state.grounded && BRIDGES.some(x=>Math.abs(x-state.pos.x)<12) &&
+    state.pos.z<SOUTH_BANK+25 && state.pos.z>NORTH_BANK-25;
+  const pitch=THREE.MathUtils.clamp(camPitchOffset+.88*dive-.22*camLift+
+    (onDeck ? .48 : approach ? -.24 : -.06),-.45,1.32);
+  const desiredOffset=camForward.clone().multiplyScalar(-totalDist*Math.cos(pitch));
+  desiredOffset.y=(onDeck ? .34:climbing?1.25:1.45-.72*dive)+totalDist*Math.sin(pitch);
+  const camLerp=state.grounded?4.8:6.7;
+  cameraOffset.lerp(desiredOffset,1-Math.exp(-camLerp*dt));
   camera.position.copy(state.pos).add(cameraOffset);
   keepCameraOutsideBuildings(dt);
-  const look=camForward.multiplyScalar(Math.min(1.6,chaseCamera.distance*.12));
-  look.y=.06;
+  const look=camForward.multiplyScalar(onDeck?0:Math.min(1.4,chaseCamera.distance*.12));
+  look.y=onDeck ? .08:.06+camLift*.33+camRelease*.17;
   camLookSmoothed.lerp(look,1-Math.exp(-8.3*dt));
   camera.lookAt(tmp.copy(state.pos).add(camLookSmoothed));
+  camBank=THREE.MathUtils.damp(camBank,-steer*(.04+.11*rush)-reach*.055*rush-.125*dive,5,dt);
+  camera.rotateZ(camBank);
+  sky.position.copy(camera.position);
+  atmosphere(state.pos,skyMaterial.uniforms.time.value,rush,graphics.value==="low");
   speedFrame.style.opacity=String(THREE.MathUtils.clamp((speed-24)/42,0,.48));
   speedFrame.style.transform=`scale(${1.12+speedRatio*.16})`;
 
   previewTimer-=dt;
-  if(!showAnchor.checked){
+  if(!showAnchor.checked||document.body.classList.contains("cleanView")){
     swingTargetMarker.visible=false;
   }else if(swinging){
     const active=webs.left.active?webs.left:webs.right;
@@ -1594,8 +1824,12 @@ function updatePresentation(dt){
 
   speedEl.textContent=`${Math.round(speed*3.6)} km/h`;
   const movementStatus=state.zipTarget?'WEB ZIP':state.launchWindow>0?'JUMP TO LAUNCH':climbing?'WALL CLIMB':swinging?'WEB ATTACHED':state.wallContact?'WALL CONTACT':state.rooftop?'ROOFTOP':state.grounded?'GROUND':'AIR';
-  statusEl.textContent=`${nightMode?'NIGHT · ':''}${movementStatus}`;
+  const district=onRiver(state.pos.z)?'RIVER · ':state.pos.z<=NORTH_BANK?'NORTH BANK · ':'';
+  statusEl.textContent=`${nightMode?'NIGHT · ':''}${district}${movementStatus}`;
+  if(++minimapTick%3===0)drawMinimap();
 }
+const frameReadout=document.querySelector('#frameReadout');
+let seconds=0,frames=0;
 const PHYSICS_DT=1/90;
 let physicsAccumulator=0;
 function animate(){
@@ -1603,6 +1837,14 @@ function animate(){
   const elapsed=clock.getDelta();
   if(!state.started)return;
   const frameDt=Math.min(elapsed,.05);
+  if(!frameReadout.hidden){
+    seconds+=elapsed;
+    frames++;
+    if(seconds>=1){
+      frameReadout.textContent=Math.round(frames/seconds)+' FPS · '+Math.round(scenePixelRatio*innerWidth)+' × '+Math.round(scenePixelRatio*innerHeight);
+      seconds=frames=0;
+    }
+  }
   if(graphics.value==='performance' && elapsed<1){
     timingSeconds+=elapsed;
     timingFrames++;
@@ -1633,4 +1875,5 @@ animate();
 addEventListener('resize',()=>{
   camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
   renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight);
+  if(ssaoPass.enabled)ssaoPass.setSize(Math.round(innerWidth*.65),Math.round(innerHeight*.65));
 });

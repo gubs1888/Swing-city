@@ -1,5 +1,5 @@
 <img width="1453" height="914" alt="Screenshot From 2026-08-09 14-17-05" src="https://github.com/user-attachments/assets/bb71235b-7b9a-40aa-9906-da3607a07176" />
-# 🕷️ Swing City — FPV Edition
+# 🕷️ Swing City — Sunset Edition
 
 [Play Swing City on Vercel](https://swing-city-two.vercel.app)
 
@@ -55,7 +55,8 @@ The chase camera automatically follows the player, so the entire game can be con
 * Reflective glass buildings
 * Procedural facade and window details
 * Rooftops designed for traversal
-* Day and night environments
+* Two suspension bridges and a playable north bank
+* Sunset and night environments
 
 ### 🎥 Camera & Visuals
 
@@ -65,7 +66,7 @@ The chase camera automatically follows the player, so the entire game can be con
 * Peripheral speed streaks
 * Center reticle
 * Vignette effects
-* Cool cinematic daylight grading
+* Sunset sky, atmospheric haze and night lighting
 * Stable camera behavior during high-speed swings
 
 ### 🦸 Character
@@ -87,6 +88,7 @@ Procedurally generated sound effects for:
 * Jumping
 * Landing
 * Building impacts
+* Passing traffic, city rumble and water along the river
 
 Sound can be enabled or disabled at any time.
 
@@ -104,15 +106,29 @@ Sound can be enabled or disabled at any time.
 | **C**              | Web zip toward a clear roof edge |
 | **Space**          | Jump / wall-jump / swing hop |
 | **Shift**          | Dive and build aerial speed  |
-| **N**              | Toggle day / night           |
+| **F**              | Flip during free flight      |
+| **N**              | Toggle sunset / night        |
+| **P**              | Show FPS and render resolution |
+| **U**              | Toggle the HUD               |
+| **H**              | Open or close the tutorial   |
+| **V**              | Center the camera after dragging |
 | **M**              | Toggle sound                 |
-| **R**              | Reset player                 |
+| **R**              | Return to the chosen starting point |
 
 > The camera is completely automatic. Mouse movement and pointer lock are not required.
 
 On touchscreens, use the directional pad to accelerate, brake, and steer. Hold either web button to swing, tap Jump to leap, or hold Dive in midair.
 
-Choose Graphics on the start screen. Quality uses ambient occlusion. Performance disables ambient occlusion and lowers rendering resolution.
+Choose **East bridge** or **West bridge** on the start screen and hold ↑ to reach the north bank. You can also start on the north bank and head back downtown. Falling into the river puts you back at a nearby bridge approach.
+
+### Graphics presets
+
+* **Ultra** adds ambient occlusion and extends the detail range.
+* **Quality** uses shadows, bloom and speed blur.
+* **Performance** adjusts internal resolution with frame time and keeps speed blur.
+* **Low** uses a reduced resolution and shorter detail range without shadows, bloom or speed blur.
+
+Press **P** during play to check frame rate and internal resolution on your device. For a repeatable route, use the same start location, viewport and direction of travel on each preset.
 
 ---
 

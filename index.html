@@ -3,12 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Swing City — FPV Edition</title>
+  <title>Swing City — Sunset Edition</title>
 </head>
 <body>
   <div id="app"></div>
   <div id="hud">
-    <div class="brand">SWING CITY <span>FPV EDITION</span></div>
+    <output id="frameReadout" hidden></output>
+    <div class="brand">SWING CITY <span>NIGHT EDITION</span></div>
+    <canvas id="minimap" width="132" height="132" aria-label="City minimap"></canvas>
     <div class="telemetry"><div id="speed">0 km/h</div><div id="status">AIR</div></div>
     <button id="soundToggle" class="soundToggle" aria-label="Mute sound" aria-pressed="false">SOUND ON</button>
     <button id="helpToggle" class="soundToggle helpToggle" aria-label="Toggle tutorial" aria-pressed="false">HOW TO PLAY</button>
@@ -16,9 +18,11 @@
     <div id="tutorialCard" class="tutorialCard" hidden>
       <div class="tutorialTitle">HOW TO SWING</div>
       <ol>
-        <li><b>Sprint &amp; Jump:</b> Hold <kbd>↑</kbd> and press <kbd>SPACE</kbd> to launch off the street.</li>
+        <li><b>Sprint &amp; Jump:</b> Hold <kbd>↑</kbd> and press <kbd>SPACE</kbd> to launch from the rooftop.</li>
         <li><b>Web Swing:</b> Hold <kbd>Z</kbd> (left) or <kbd>X</kbd> (right) in mid-air to attach a web.</li>
         <li><b>Build Speed:</b> Hold <kbd>↑</kbd> through the arc, release to fly, or hold <kbd>SHIFT</kbd> to dive.</li>
+        <li>Press <kbd>F</kbd> while airborne with both webs released to flip.</li>
+        <li>Press <kbd>P</kbd> for frame rate and resolution.</li>
         <li><b>Zip to Roof:</b> Press <kbd>C</kbd> when aiming near a rooftop edge.</li>
       </ol>
       <button id="closeTutorial" type="button">GOT IT (H)</button>
@@ -36,27 +40,29 @@
       <button class="touchAction" data-control="KeyC">Zip</button>
       <button class="touchAction" data-control="Space">Jump</button>
       <button class="touchAction" data-control="ShiftLeft">Dive</button>
+      <button class="touchAction" data-control="KeyF">Flip</button>
       <button id="leftWeb" data-control="KeyZ" class="webControl" aria-label="Hold left web"><span>⌁</span></button>
       <button id="rightWeb" data-control="KeyX" class="webControl" aria-label="Hold right web"><span>⌁</span></button>
     </div>
     </div>
     <div class="keyGuide">
       <span><kbd>↑</kbd> Forward</span><span><kbd>↓</kbd> Brake</span><span><kbd>←</kbd><kbd>→</kbd> Steer</span>
-      <span><kbd>Z</kbd>/<kbd>X</kbd> Webs</span><span><kbd>C</kbd> Zip</span><span><kbd>SPACE</kbd> Jump</span><span><kbd>SHIFT</kbd> Dive</span><span><kbd>M</kbd> Sound</span><span><kbd>R</kbd> Reset</span>
+      <span><kbd>Z</kbd>/<kbd>X</kbd> Webs</span><span><kbd>C</kbd> Zip</span><span><kbd>SPACE</kbd> Jump</span><span><kbd>SHIFT</kbd> Dive</span><span><kbd>F</kbd> Flip</span><span><kbd>M</kbd> Sound</span><span><kbd>R</kbd> Reset</span>
     </div>
   </div>
   <div id="startScreen">
     <div class="panel">
       <div class="logo">SWING<br/>CITY</div>
-      <h2>FPV Edition</h2>
-      <p>Dive into the glass canyons with a stable chase camera that widens as your speed climbs.</p>
-      <label class="graphicsSetting">Graphics <select id="graphics"><option value="quality">Quality</option><option value="performance">Performance</option></select></label>
+      <h2>Sunset Edition</h2>
+      <p>Press Space to leap from the tower or hold ↑ to cross a bridge. Hold Shift to dive, then hold Z or X to swing. Press U to hide the HUD.</p>
+      <label class="graphicsSetting">Start at <select id="startLocation"><option value="tower">Downtown rooftop</option><option value="east">East bridge</option><option value="west">West bridge</option><option value="north">North bank</option></select></label>
+      <label class="graphicsSetting">Graphics <select id="graphics"><option value="ultra">Ultra</option><option value="quality" selected>Quality</option><option value="performance">Performance</option><option value="low">Low</option></select></label>
       <label class="graphicsSetting musicSetting">Night soundtrack <input id="nightTrack" type="file" accept="audio/*" /></label>
-      <label class="graphicsSetting">Web target indicator <input id="showAnchor" type="checkbox" checked /></label>
+      <label class="graphicsSetting">Web target indicator <input id="showAnchor" type="checkbox" /></label>
       <button id="startBtn">ENTER THE CITY</button>
       <div class="controlsGrid">
         <b>↑</b><span>Accelerate</span><b>← →</b><span>Steer</span><b>↓</b><span>Brake</span>
-        <b>C</b><span>Zip to roof edge</span><b>Z / X</b><span>Left / right web</span><b>Space</b><span>Jump / wall jump</span><b>Shift</b><span>Air dive</span><b>N</b><span>Day / night</span><b>M</b><span>Sound on / off</span>
+        <b>C</b><span>Zip to roof edge</span><b>Z / X</b><span>Left / right web</span><b>Space</b><span>Jump / wall jump</span><b>Shift</b><span>Air dive</span><b>N</b><span>Sunset / night</span><b>M</b><span>Sound on / off</span>
       </div>
     </div>
   </div>

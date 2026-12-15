@@ -1,16 +1,45 @@
 canvas {
-  filter: saturate(.98) contrast(1.05) brightness(1.02);
+  filter: none;
 }
 
 body.nightMode canvas {
-  filter: saturate(1.18) contrast(1.09) brightness(1.04);
+  filter: saturate(1.06);
 }
 
 body.nightMode .speedFrame {
-  filter: brightness(2.4) saturate(.65);
+  filter: brightness(1.3) saturate(.65);
   mix-blend-mode: screen;
 }
 
 body.nightMode #hud::after {
   background: radial-gradient(circle at 50% 44%, transparent 35%, #06193618 67%, #0106118a 125%), linear-gradient(180deg, #092c6414, #0207132e);
 }
+body.cleanView #hud > :not(.touchControls):not(.speedFrame),body.cleanView #hud::after { display:none }
+@media (hover:hover) and (pointer:fine) {
+  #hud .touchControls { display:none }
+}
+#hud::after {
+  background:radial-gradient(ellipse at center,transparent 50%,#140c382e);
+  mix-blend-mode:normal;
+}
+
+#startScreen .panel {
+  max-height: 96dvh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+@media (max-height: 680px) {
+  #startScreen .panel { padding: 18px 26px }
+  #startScreen .logo { font-size: 44px }
+  #startScreen .controlsGrid { display: none }
+  #startScreen .panel button { margin-bottom: 0 }
+}
+#frameReadout {position:absolute;left:24px;top:65px;font:600 11px monospace;background:#090f21ad;padding:6px 9px;border-radius:5px}
+
+/* Leave the focus on the skyline in the gameplay view. */
+#hud .brand, #hud #speed {
+  transform:none;
+  text-shadow:0 1px 5px #0c0c20bf;
+}
+#hud .reticle { opacity:.48 }
+#hud .speedFrame { filter:saturate(.45); mix-blend-mode:screen }
